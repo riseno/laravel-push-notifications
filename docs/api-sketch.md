@@ -1,7 +1,8 @@
 # laravel-push-notifications: API sketch
 
-Written before the code, as the owner asked. It shows what an application writes, and why each
-piece looks the way it does. Once the crate ships, `docs/api.md` is the reference, and where the two
+The design as written before the code, as the owner asked: what an application writes, and why each
+piece looks the way it does. It is kept as that design, not updated line by line. 0.1.0 shipped with
+the differences listed under "What changed since"; `docs/api.md` is the reference, and where the two
 differ, `docs/api.md` is right.
 
 ## What changed since

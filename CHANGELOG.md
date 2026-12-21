@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
+
+2026-12-21
 
 Push notifications for Laravel Rust, on `laravel-rust =0.4.0`: Apple's push service (APNs) first,
 FCM later.

@@ -11,8 +11,6 @@ homepage = "https://packages.atomesh.io/packages/laravel-push-notifications"
 keywords = ["laravel", "push", "apns", "ios", "notifications"]
 categories = ["web-programming", "api-bindings"]
 exclude = [".env", "*.sqlite*"]
-# Until 0.1 is released.
-publish = false
 
 [package.metadata.docs.rs]
 # The device registry needs a database driver to build.
