@@ -19,3 +19,9 @@ FCM later.
   5 or 10, and 5 or 1 for a background push), a background push with something to show, an alert
   push with nothing to show, the relevance score, the 64-byte collapse ID and the data key `aps`.
   Each error says what to change.
+- The device registry, `push_devices` (the `devices` feature, on by default): `impl HasPushDevices
+  for User {}` gives a model `register_push_device(token)` (with `.sandbox()`, `.environment(..)`
+  and `.topic(..)`), `forget_push_device(token)` and `push_devices()`, for a model keyed by an
+  integer, a UUID or a ULID. A token is one row, whoever registered it last, on any number of
+  servers at once; registering again turns on a device APNs disabled. Each device keeps its own
+  APNs environment and topic. `PushDevice` is the row, with `disabled()` and `sandbox()`.

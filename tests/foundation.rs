@@ -57,7 +57,7 @@ async fn the_provider_migrates_push_devices() {
             let device = |owner_id: i64| {
                 values! {
                     owner_type: "users",
-                    owner_id: owner_id,
+                    owner_id: owner_id.to_string(),
                     token: "6d2c1bb3a3e0f2f8d1c8a3b1f0e4c9b2a7d6e5f4c3b2a1908f7e6d5c4b3a2918",
                     environment: "production",
                     last_seen_at: laravel::now().timestamp(),
@@ -71,7 +71,7 @@ async fn the_provider_migrates_push_devices() {
             );
             let enabled = db::table("push_devices")
                 .filter(
-                    col("owner_id").eq(1) & col("topic").is_null() & col("disabled_at").is_null(),
+                    col("owner_id").eq("1") & col("topic").is_null() & col("disabled_at").is_null(),
                 )
                 .count()
                 .await

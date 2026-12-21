@@ -16,10 +16,40 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPai
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use laravel::db;
+use laravel::model::model;
+use laravel::str::Uuid;
 use laravel::testing::prelude::*;
-use laravel_push_notifications::PushNotificationsServiceProvider;
+use laravel_push_notifications::{HasPushDevices, PushNotificationsServiceProvider};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
+
+/// A user keyed by an integer, as `laravel new` makes them.
+#[model]
+pub struct User {
+    pub id: u64,
+    pub name: String,
+}
+
+impl HasPushDevices for User {}
+
+/// A new user named `name`.
+pub async fn user(name: &str) -> User {
+    laravel::model::create!(User { name: name }).await.unwrap()
+}
+
+/// A model keyed by a UUID, as some applications' users are.
+#[model]
+pub struct Member {
+    pub id: Uuid,
+    pub name: String,
+}
+
+impl HasPushDevices for Member {}
+
+/// A device token as iOS gives it, `n` making each one different.
+pub fn token(n: u8) -> String {
+    format!("{n:02x}").repeat(32)
+}
 
 /// Several instances of one application on one database.
 pub struct Cluster {

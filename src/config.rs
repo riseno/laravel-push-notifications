@@ -103,7 +103,9 @@ impl fmt::Debug for ApnsConfig {
 /// assert_eq!("development".parse(), Ok(Environment::Sandbox));
 /// assert_eq!(Environment::default(), Environment::Production);
 /// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, laravel::Enum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Environment {
     /// `api.push.apple.com`.

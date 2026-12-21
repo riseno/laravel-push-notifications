@@ -12,6 +12,7 @@ mod events;
 mod jobs;
 #[cfg(feature = "apns")]
 mod messages;
+#[cfg(feature = "devices")]
 mod models;
 mod service_provider;
 mod testing;
@@ -36,4 +37,8 @@ pub use config::{ApnsConfig, Environment};
 pub use error::Error;
 #[cfg(feature = "apns")]
 pub use messages::apns::{ApnsMessage, InterruptionLevel};
+#[cfg(feature = "devices")]
+pub use models::has_push_devices::{HasPushDevices, Owner, PendingRegistration};
+#[cfg(feature = "devices")]
+pub use models::push_device::PushDevice;
 pub use service_provider::PushNotificationsServiceProvider;
