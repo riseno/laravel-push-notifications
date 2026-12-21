@@ -1,0 +1,47 @@
+[package]
+name = "laravel-push-notifications"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Push notifications for Laravel Rust: an APNs notification channel over HTTP/2 with a fluent message builder, a provider token shared by every server, a device registry that disables dead tokens once, per-device retries on the queue, events and an APNs fake for tests."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/riseno/laravel-push-notifications"
+homepage = "https://packages.atomesh.io/packages/laravel-push-notifications"
+keywords = ["laravel", "push", "apns", "ios", "notifications"]
+categories = ["web-programming", "api-bindings"]
+exclude = [".env", "*.sqlite*"]
+# Until 0.1 is released.
+publish = false
+
+[package.metadata.docs.rs]
+# The device registry needs a database driver to build.
+features = ["laravel/database-sqlite"]
+
+[features]
+default = ["apns", "devices"]
+# Apple's push service. FCM will be a feature of its own, next to it.
+apns = []
+# The `push_devices` table, `HasPushDevices` and `Devices::of`. Without it the crate needs no
+# database, and the app keeps device tokens itself. Its devices are APNs devices until FCM comes.
+devices = ["apns", "laravel/database"]
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false }
+# APNs speaks HTTP/2 only. Laravel builds reqwest without `http2`; Cargo's feature unification turns
+# it on for the framework's own client, so `client::fake()`, tracing and logs work for every push
+# (the spike in the decisions log). `rustls-no-provider` is the TLS Laravel builds reqwest with.
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider"] }
+# Signs the ES256 provider token. Already in the tree as rustls's crypto provider, with these
+# features, so it adds nothing to build.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+# The rest are already in laravel-rust's tree.
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

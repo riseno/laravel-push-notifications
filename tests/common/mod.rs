@@ -1,0 +1,194 @@
+//! A cluster of application instances in one process, sharing one database the way separate
+//! servers do: each `Application` has its own connection pool, container and APNs connection, and
+//! the database, which also holds the cache, is the only thing they share. Every cluster gets a
+//! database of its own, migrated for real: SQLite in a file, or one on the server
+//! `TEST_DATABASE_URL` names, as CI's PostgreSQL and MySQL jobs do, created for the cluster and
+//! dropped afterwards. The unit tests use it too. No test reaches Apple: `client::fake()` answers
+//! for APNs, except the ignored test that checks a token against Apple's sandbox.
+
+#![allow(dead_code, reason = "each test file uses some of these")]
+
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use laravel::db;
+use laravel::testing::prelude::*;
+use laravel_push_notifications::PushNotificationsServiceProvider;
+
+laravel::db::migrations!(fn migrations = "tests/migrations");
+
+/// Several instances of one application on one database.
+pub struct Cluster {
+    pub apps: Vec<Application>,
+    database: Database,
+}
+
+/// Where a cluster's database lives, to delete it afterwards.
+enum Database {
+    File(String),
+    /// The server's URL and the database's name.
+    Server(String, String),
+}
+
+impl Cluster {
+    /// Run `work` on instance `i`, as a request to that server would.
+    pub async fn on<T>(&self, i: usize, work: impl AsyncFnOnce() -> T) -> T {
+        self.apps[i % self.apps.len()].scope(work).await
+    }
+
+    /// Every result of `work`, run once for each of `n` requests spread over the servers, all at
+    /// once.
+    pub async fn race<T: Send + 'static>(
+        &self,
+        n: usize,
+        work: impl Fn(usize) -> Pin<Box<dyn Future<Output = T> + Send>>,
+    ) -> Vec<T> {
+        let tasks: Vec<_> = (0..n)
+            .map(|i| {
+                let app = self.apps[i % self.apps.len()].clone();
+                let job = work(i);
+                tokio::spawn(async move { app.scope(async || job.await).await })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(n);
+        for task in tasks {
+            results.push(task.await.expect("a request panicked"));
+        }
+        results
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        match &self.database {
+            Database::File(file) => {
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{file}{suffix}"));
+                }
+            }
+            // A runtime of its own, as `Drop` can't await, connected to the server's own
+            // database, as a database can't be dropped from inside it.
+            Database::Server(server, name) => {
+                let (server, name) = (server.clone(), name.clone());
+                let dropped = std::thread::spawn(move || {
+                    let (maintenance, sql) = if server.starts_with("postgres") {
+                        (
+                            "postgres",
+                            format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
+                        )
+                    } else {
+                        ("mysql", format!("DROP DATABASE IF EXISTS `{name}`"))
+                    };
+                    let app = Application::configure()
+                        .for_testing(env!("CARGO_MANIFEST_DIR"))
+                        .with_env("DATABASE_URL", format!("{server}/{maintenance}"))
+                        .create();
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("a runtime to drop the database");
+                    runtime.block_on(app.scope(async || {
+                        db::default_connection()?
+                            .query(db::AssertSqlSafe(sql))
+                            .statement()
+                            .await
+                    }))
+                });
+                if let Ok(Err(error)) = dropped.join() {
+                    eprintln!("couldn't drop the test database: {error}");
+                }
+            }
+        }
+    }
+}
+
+static DATABASES: AtomicU64 = AtomicU64::new(0);
+
+/// A new database's URL: a file for SQLite, or a database on `TEST_DATABASE_URL`'s server.
+fn new_database() -> (String, Database) {
+    let name = format!(
+        "push_{}_{}",
+        std::process::id(),
+        DATABASES.fetch_add(1, Ordering::Relaxed)
+    );
+    match std::env::var("TEST_DATABASE_URL") {
+        Ok(url) => {
+            let (server, _) = url
+                .rsplit_once('/')
+                .expect("TEST_DATABASE_URL names a database");
+            (
+                format!("{server}/{name}"),
+                Database::Server(server.to_owned(), name),
+            )
+        }
+        Err(_) => {
+            let file = std::env::temp_dir().join(format!("{name}.sqlite"));
+            let file = file.to_string_lossy().into_owned();
+            (
+                format!("sqlite://{file}?mode=rwc&journal_mode=wal&busy_timeout=20000"),
+                Database::File(file),
+            )
+        }
+    }
+}
+
+/// `n` instances on a new, migrated database, with the package's provider and `env` on top of the
+/// tests' variables. The cache is the database store, so the instances share it as servers do.
+pub async fn cluster(n: usize, env: &[(&str, &str)]) -> Cluster {
+    let (url, database) = new_database();
+    let apps: Vec<Application> = (0..n)
+        .map(|_| {
+            Application::configure()
+                .for_testing(env!("CARGO_MANIFEST_DIR"))
+                .with_envs([
+                    ("DATABASE_URL", url.as_str()),
+                    ("DB_MAX_CONNECTIONS", "4"),
+                    ("CACHE_STORE", "database"),
+                    // One key for every server, as a deployment has.
+                    (
+                        "APP_KEY",
+                        "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=",
+                    ),
+                ])
+                .with_envs(env.iter().copied())
+                .with_migrations(migrations())
+                .with_providers(|providers| {
+                    providers.add(PushNotificationsServiceProvider::new());
+                })
+                .create()
+        })
+        .collect();
+    apps[0]
+        .command("migrate:fresh --force")
+        .await
+        .assert_successful();
+    Cluster { apps, database }
+}
+
+/// A new APNs auth key as Apple issues it, PKCS#8 in PEM, and its public half.
+pub fn key() -> (String, Vec<u8>) {
+    let document =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+            .unwrap();
+    let public = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref())
+        .unwrap()
+        .public_key()
+        .as_ref()
+        .to_vec();
+    let encoded = STANDARD.encode(document.as_ref());
+    let lines: Vec<&str> = encoded
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        lines.join("\n")
+    );
+
+    (pem, public)
+}
