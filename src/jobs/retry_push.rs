@@ -42,6 +42,22 @@ impl RetryPush {
     pub fn token(&self) -> &str {
         &self.device.token
     }
+
+    /// The device as its owner has it registered now: since the push first went out, the owner
+    /// may have signed out on it, someone else signed in, or it registered again with another
+    /// APNs. `None` when it isn't the owner's any more, or APNs said it's dead. A token of
+    /// [`Devices::tokens`](crate::Devices::tokens) goes as it was.
+    async fn device_now(&self) -> laravel::Result<Option<Device>> {
+        #[cfg(feature = "devices")]
+        if let Some(owner) = &self.owner {
+            return Ok(crate::models::push_device::devices_of(owner)
+                .await?
+                .into_iter()
+                .find(|device| device.token == self.device.token));
+        }
+
+        Ok(Some(self.device.clone()))
+    }
 }
 
 #[job(
@@ -65,7 +81,10 @@ impl RetryPush {
             return Ok(());
         }
 
-        match push_to(&transport, &self.device, &self.push, self.owner.as_ref()).await {
+        let Some(device) = self.device_now().await? else {
+            return Ok(());
+        };
+        match push_to(&transport, &device, &self.push, self.owner.as_ref()).await {
             // A refusal, or a setting to fix: another try can't change it.
             Err(error) if error.is::<Error>() => {
                 attempt.fail(error);
@@ -95,8 +114,8 @@ mod tests {
     use laravel::time::ToSpan;
 
     use super::*;
-    use crate::common::{self, token};
-    use crate::{ApnsMessage, Environment, testing};
+    use crate::common::{self, token, user};
+    use crate::{ApnsMessage, Environment, HasPushDevices, testing};
 
     fn retry(message: ApnsMessage) -> RetryPush {
         RetryPush {
@@ -134,6 +153,56 @@ mod tests {
                 }
             })
             .await;
+    }
+
+    /// Ada's pushes waited for a retry while, on other servers, she signed out on her phone,
+    /// Grace signed in on Ada's old iPad, and Ada's watch registered again as a sandbox build: the
+    /// retries go only to the devices that are still hers, as they're registered now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_goes_only_to_the_owners_devices_as_registered_now() {
+        let (pem, _) = common::key();
+        let cluster = common::cluster(2, &common::apns(&pem)).await;
+        let (ada, grace) = cluster
+            .on(0, async || {
+                let (ada, grace) = (user("Ada").await, user("Grace").await);
+                for n in 1..=3 {
+                    ada.register_push_device(token(n)).await.unwrap();
+                }
+                (ada, grace)
+            })
+            .await;
+        let retries: Vec<RetryPush> = (1..=3)
+            .map(|n| {
+                let mut retry = retry("Buy milk".into());
+                retry.device.token = token(n);
+                retry.owner = Some(Owner::of(&ada));
+                retry
+            })
+            .collect();
+
+        cluster
+            .on(1, async || {
+                ada.forget_push_device(&token(1)).await.unwrap();
+                grace.register_push_device(token(2)).await.unwrap();
+                ada.register_push_device(token(3)).sandbox().await.unwrap();
+            })
+            .await;
+        let app = &cluster.apps[0];
+        let sent = cluster
+            .on(0, async || {
+                let apns = testing::apns();
+                for retry in retries {
+                    app.job(retry).await.assert_succeeded();
+                }
+                apns.sent()
+            })
+            .await;
+
+        let sent: Vec<_> = sent
+            .iter()
+            .map(|push| (push.token.clone(), push.environment))
+            .collect();
+        assert_eq!(sent, [(token(3), Environment::Sandbox)]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -155,14 +155,13 @@ async fn disable(token: &str, owner: Option<&Owner>, seen_dead_at: Timestamp) ->
     true
 }
 
-/// `error`, marked so a queued notification fails without another try when it's one of this
-/// crate's: what another try can help, `RetryPush` tries for that device alone, and trying the
-/// whole delivery again would send the other devices a second copy.
+/// A device's `error`, marked so a queued notification fails without another try: what another
+/// try can help, `RetryPush` tries for that device alone, and trying the whole delivery again would
+/// send the other devices a second copy. One of this crate's stays an [`Error`] to downcast to.
 fn permanent(error: laravel::Error) -> laravel::Error {
+    let refused = anyhow::Error::new(Refused("sending it again can't change this".into()));
     match error.downcast_ref::<Error>() {
-        Some(ours) => anyhow::Error::new(Refused("sending it again can't change this".into()))
-            .context(ours.clone())
-            .into(),
-        None => error,
+        Some(ours) => refused.context(ours.clone()).into(),
+        None => refused.context(error).into(),
     }
 }

@@ -432,6 +432,22 @@ impl ApnsMessage {
                 "The collapse ID is over APNs's 64 bytes: shorten it, such as to the list's ID",
             );
         }
+        // A header can't carry them, so APNs would never get the push.
+        let has_control = |value: &Option<String>| {
+            value
+                .as_deref()
+                .is_some_and(|value| value.chars().any(char::is_control))
+        };
+        if has_control(&self.collapse_id) {
+            return invalid(
+                "The collapse ID has a line break or another control character, which an HTTP header can't carry: take it out",
+            );
+        }
+        if has_control(&self.topic) {
+            return invalid(
+                "The topic has a line break or another control character: give the bundle ID alone",
+            );
+        }
         if self.data.contains_key("aps") {
             return invalid("The data key `aps` is Apple's: give the app's data another name");
         }
@@ -563,6 +579,16 @@ mod tests {
             (
                 ApnsMessage::new().body("Buy milk").data("aps", 1),
                 "The data key `aps` is Apple's",
+            ),
+            (
+                ApnsMessage::new().body("Buy milk").collapse_id("list\n42"),
+                "The collapse ID has a line break or another control character",
+            ),
+            (
+                ApnsMessage::new()
+                    .body("Buy milk")
+                    .topic("com.example.family\r\n"),
+                "The topic has a line break or another control character",
             ),
         ] {
             let reason = reason(message);

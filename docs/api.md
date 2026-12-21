@@ -80,6 +80,7 @@ The channel checks the message when the notification builds it, before anything 
 | The priority is 1, 5 or 10, and not 10 for a background push | `InvalidMessage` |
 | The relevance score is from 0 to 1 | `InvalidMessage` |
 | The collapse ID is at most 64 bytes | `InvalidMessage` |
+| The collapse ID and the topic have no line break or other control character | `InvalidMessage` |
 | No data key is `aps` | `InvalidMessage` |
 
 ## The device registry
@@ -114,17 +115,20 @@ sent for a 400 `BadDeviceToken`), and `disabled_at` is still null, so it happens
 | Any other status | `PushFailed`, and the send fails with `Error::Refused` |
 
 The send fails with the first of its devices' errors once every device is handled, and a queued
-notification that fails with an `Error` isn't tried again. An event listener's error, and a
+notification that fails then isn't tried again, whatever the error. An event listener's error, and a
 database error while disabling a device or the queue's while dispatching `RetryPush`, are reported
 and don't fail the send.
 
 ## RetryPush
 
 `laravel-push-notifications.retry-push`: 5 tries, 10 seconds, a minute, 5 minutes and 30 minutes
-apart. Each try sends the push to the device and handles the answer as the channel does. A 429, a
-5xx or no answer is the try's error, so the queue tries again; a refusal, or an `Error`, fails it
-for good; a push past its `expires_at` fails without a request. When it fails for good,
-`PushFailed`. On the `sync` connection, as in tests, it runs once, at once.
+apart. Each try sends the push to the device as its owner has it registered then, with its
+environment and topic, and handles the answer as the channel does; a device that isn't the owner's
+any more (forgotten, or registered by someone else) or is disabled gets nothing, and the job ends.
+A 429, a 5xx or no answer is the try's error, so the queue tries again; a refusal, or an `Error`,
+fails it for good; a push past its `expires_at` fails without a request. When it fails for good,
+`PushFailed`. On the `sync` connection, as in tests, it runs once, at once. The queue stores the
+push's payload and the token encrypted with `APP_KEY`, so every server needs the same key.
 
 ## Events
 
@@ -168,7 +172,8 @@ The framework's `notification::fake()` records the built message: `sent.message:
 ## Errors
 
 `laravel_push_notifications::Error`, `#[non_exhaustive]`, inside the `laravel::Error` a send
-returns: `error.downcast_ref::<Error>()`. From a handler, `Refused` is a 502 and the others 500.
+returns: `error.downcast_ref::<Error>()`. From a handler, `InvalidDeviceToken` is a 422 (its
+message quotes at most 64 characters of the token), `Refused` a 502, and the others 500.
 
 | Variant | When |
 | --- | --- |

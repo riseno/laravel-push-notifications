@@ -26,6 +26,9 @@ The crate as built differs from this sketch in these ways; the rest stands.
   JSON). `.unavailable()` and `.refuse(reason, status)` answer every push; the others answer their
   token's.
 - `apns:test` without `--sandbox` sends to `APNS_ENVIRONMENT`.
+- From the security review: `InvalidDeviceToken` is a 422; `RetryPush` sends to the device as
+  registered when it runs, and stores its push encrypted; any error after a notification's devices
+  were tried fails it for good; the provider token's cache key has the key's fingerprint.
 
 0.1 sends to Apple's push service (APNs). FCM comes later, as a second channel next to `Apns`, with
 the same device registry.

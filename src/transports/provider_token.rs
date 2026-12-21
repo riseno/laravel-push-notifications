@@ -4,8 +4,9 @@
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
+use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use laravel::time::ToSpan;
@@ -28,6 +29,9 @@ pub(crate) struct ProviderToken {
     key_id: String,
     team_id: String,
     key: EcdsaKeyPair,
+    /// Where the cache keeps the token: under the team, the key ID and the key's own fingerprint,
+    /// so a deploy that replaced the key behind a key ID never sends the old key's token.
+    cache_key: String,
     /// This server's copy, so a push needn't read the cache.
     current: Mutex<Option<Signed>>,
 }
@@ -52,11 +56,17 @@ impl ProviderToken {
             .map_err(|_| Error::InvalidKey {
                 reason: "isn't an elliptic curve P-256 key".into(),
             })?;
+        let fingerprint = digest(&SHA256, key.public_key().as_ref());
+        let cache_key = format!(
+            "laravel-push-notifications:apns-token:{team_id}:{key_id}:{}",
+            URL_SAFE_NO_PAD.encode(&fingerprint.as_ref()[..12])
+        );
 
         Ok(Self {
             key_id,
             team_id,
             key,
+            cache_key,
             current: Mutex::new(None),
         })
     }
@@ -94,7 +104,7 @@ impl ProviderToken {
                 .await?
                 .is_some_and(|cached| cached.token == token)
             {
-                cache::forget(&self.cache_key()).await?;
+                cache::forget(&self.cache_key).await?;
             }
             Ok::<_, laravel::Error>(())
         };
@@ -116,7 +126,7 @@ impl ProviderToken {
     /// Store `signed` unless another server stored a token first, and return the one stored.
     async fn store(&self, signed: Signed, now: i64) -> laravel::Result<Signed> {
         let stored = cache::add(
-            &self.cache_key(),
+            &self.cache_key,
             crypt::encrypt(&signed)?,
             LIFETIME.seconds(),
         )
@@ -135,17 +145,10 @@ impl ProviderToken {
     /// The token in the cache, which keeps it encrypted with `APP_KEY`: it lets anyone who has it
     /// push to the app's users for up to an hour.
     async fn cached(&self) -> laravel::Result<Option<Signed>> {
-        cache::get::<String>(&self.cache_key())
+        cache::get::<String>(&self.cache_key)
             .await?
             .map(|payload| crypt::decrypt(&payload))
             .transpose()
-    }
-
-    fn cache_key(&self) -> String {
-        format!(
-            "laravel-push-notifications:apns-token:{}:{}",
-            self.team_id, self.key_id
-        )
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Signed>> {
@@ -227,6 +230,17 @@ mod tests {
         ProviderToken::new("ABC123DEFG".into(), "DEF123GHIJ".into(), pem).unwrap()
     }
 
+    /// Whether the key whose public half is `public` signed `token`, as Apple checks.
+    fn signed_by(token: &str, public: &[u8]) -> bool {
+        let (message, signature) = token.rsplit_once('.').unwrap();
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public)
+            .verify(
+                message.as_bytes(),
+                &URL_SAFE_NO_PAD.decode(signature).unwrap(),
+            )
+            .is_ok()
+    }
+
     fn app() -> Application {
         Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -252,13 +266,46 @@ mod tests {
                     "issued now"
                 );
 
-                let (message, signature) = token.rsplit_once('.').unwrap();
-                UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &public)
-                    .verify(
-                        message.as_bytes(),
-                        &URL_SAFE_NO_PAD.decode(signature).unwrap(),
-                    )
-                    .expect("the key's public half verifies the signature");
+                assert!(
+                    signed_by(&token, &public),
+                    "the key's public half verifies the signature"
+                );
+            })
+            .await;
+    }
+
+    /// A deploy replaced the key behind a key ID, as when a wrong `.p8` file is fixed: the new
+    /// key's servers don't send the old key's token from the cache, which Apple refuses.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_key_under_the_same_key_id_doesnt_send_the_old_keys_token() {
+        let ((old, _), (new, public)) = (key(), key());
+        let cluster = common::cluster(2, &[]).await;
+        cluster
+            .on(0, async || signer(&old).get().await.unwrap())
+            .await;
+
+        let token = cluster
+            .on(1, async || signer(&new).get().await.unwrap())
+            .await;
+
+        assert!(signed_by(&token, &public), "the old key's token was sent");
+    }
+
+    /// What the cache holds under the token's key, but this server can't decrypt, such as another
+    /// application's on a shared store, or garbage, is never sent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_token_the_cache_cant_vouch_for_isnt_sent() {
+        let (pem, public) = key();
+        app()
+            .scope(async || {
+                let signer = signer(&pem);
+                cache::put(&signer.cache_key, "eyJhbGciOi.forged.token", 50.minutes())
+                    .await
+                    .unwrap();
+
+                let token = signer.get().await.unwrap();
+
+                assert!(signed_by(&token, &public), "{token}");
             })
             .await;
     }

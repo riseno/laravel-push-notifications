@@ -17,17 +17,19 @@ pub(crate) struct ApnsTransport {
     bundle_id: Option<String>,
 }
 
-/// One device a push goes to.
+/// One device a push goes to. `RetryPush` stores it, with the token encrypted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Device {
     /// The device token, in hex.
+    #[serde(with = "sealed")]
     pub(crate) token: String,
     pub(crate) environment: Environment,
     /// The bundle ID the device registered for, when it isn't `APNS_BUNDLE_ID`.
     pub(crate) topic: Option<String>,
 }
 
-/// A push as APNs takes it: its headers, and its payload as JSON. `ApnsMessage` builds it.
+/// A push as APNs takes it: its headers, and its payload as JSON. `ApnsMessage` builds it, and
+/// `RetryPush` stores it, with the payload encrypted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Push {
     /// `apns-push-type`: `alert` or `background`.
@@ -41,7 +43,26 @@ pub(crate) struct Push {
     /// `apns-topic`, instead of the device's or `APNS_BUNDLE_ID`.
     pub(crate) topic: Option<String>,
     /// The JSON payload, `aps` and the custom keys.
+    #[serde(with = "sealed")]
     pub(crate) payload: String,
+}
+
+/// A field encrypted with `APP_KEY` where it's stored: the queue keeps a retry's push until it's
+/// sent, and `failed_jobs` keeps it after, and its text and token are the user's.
+mod sealed {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    pub(super) fn serialize<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+        let sealed = laravel::crypt::encrypt_string(value).map_err(ser::Error::custom)?;
+        serializer.serialize_str(&sealed)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<String, D::Error> {
+        laravel::crypt::decrypt_string(&String::deserialize(deserializer)?)
+            .map_err(de::Error::custom)
+    }
 }
 
 /// What became of a push to one device.

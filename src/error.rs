@@ -3,7 +3,8 @@
 ///
 /// Every variant but [`Refused`](Self::Refused) is found before the push to a device goes out. A
 /// queued notification that fails with one isn't tried again. Returned from a handler with `?`,
-/// `Refused` responds with a `502` and the others with a `500`. Each message ends with what to do.
+/// `InvalidDeviceToken` responds with a `422`, `Refused` with a `502` and the others with a `500`.
+/// Each message ends with what to do.
 ///
 /// ```
 /// use laravel_push_notifications::Error;
@@ -60,10 +61,13 @@ pub enum Error {
         size: usize,
     },
 
-    /// A device token that isn't hex, as iOS gives it.
+    /// A device token that isn't hex, as iOS gives it. It's the client's input at registration, so
+    /// it's a `422`, and the message quotes at most 64 characters of it.
     #[error(
-        "`{token}` isn't an APNs device token: send the token iOS gives `didRegisterForRemoteNotificationsWithDeviceToken` as hex, such as `deviceToken.map {{ String(format: \"%02x\", $0) }}.joined()`"
+        "{} isn't an APNs device token: send the token iOS gives `didRegisterForRemoteNotificationsWithDeviceToken` as hex, such as `deviceToken.map {{ String(format: \"%02x\", $0) }}.joined()`",
+        quoted(token)
     )]
+    #[status(422)]
     InvalidDeviceToken {
         /// The token as given.
         token: String,
@@ -83,6 +87,15 @@ pub enum Error {
         /// The ID APNs gave the push, to quote to Apple.
         apns_id: Option<String>,
     },
+}
+
+/// `token` for a message: quoted with line breaks escaped, so it can't forge a log line, and cut
+/// at the length of a real token, 64 characters.
+fn quoted(token: &str) -> String {
+    match token.char_indices().nth(64) {
+        Some((end, _)) => format!("{:?}…", &token[..end]),
+        None => format!("{token:?}"),
+    }
 }
 
 /// Where a missing setting comes from.
@@ -139,6 +152,29 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             "APNs refused the push with HTTP 400, BadTopic: check APNS_BUNDLE_ID, the device's topic and the message's topic against the app's bundle ID"
+        );
+    }
+
+    /// A client sends the token at registration: a forged log line, or a megabyte of it, doesn't
+    /// reach the message whole.
+    #[test]
+    fn a_bad_token_is_quoted_short_in_its_message() {
+        let forged = Error::InvalidDeviceToken {
+            token: format!(
+                "zz\n[2026-12-21] production.ERROR: {}",
+                "x".repeat(1_000_000)
+            ),
+        };
+        let message = forged.to_string();
+
+        assert!(
+            message.starts_with(r#""zz\n[2026-12-21] production.ERROR: xxx"#),
+            "{message}"
+        );
+        assert!(!message.contains('\n') && message.len() < 400, "{message}");
+        assert!(
+            message.contains("x\"… isn't an APNs device token"),
+            "{message}"
         );
     }
 }

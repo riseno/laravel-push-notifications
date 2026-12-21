@@ -4,6 +4,7 @@
 mod common;
 
 use common::{User, token, user};
+use laravel::db;
 use laravel::event::{self, EventFake};
 use laravel::notification;
 use laravel::queue;
@@ -228,6 +229,71 @@ async fn a_refusal_fails_the_send_for_good() {
             assert_eq!(
                 (failed[0].status, failed[0].reason.as_str()),
                 (Some(400), "BadTopic")
+            );
+        })
+        .await;
+}
+
+/// One device's push can't even be built, as when the app registered it with a topic that isn't a
+/// header value: it fails on its own, and the send fails for good, as a queued notification sent
+/// again would give the other devices a second copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_cant_be_built_for_one_device_isnt_sent_again_to_the_others() {
+    let (pem, _) = common::key();
+    let cluster = common::cluster(1, &common::apns(&pem)).await;
+    cluster
+        .on(0, async || {
+            let ada = user("Ada").await;
+            ada.register_push_device(token(1))
+                .topic("com.example.family\nwidget")
+                .await
+                .unwrap();
+            ada.register_push_device(token(2)).await.unwrap();
+            let events = event::fake();
+            let apns = testing::apns();
+
+            let error = notification::to(&ada)
+                .send(TaskAssigned { title: "Buy milk" })
+                .await
+                .unwrap_err();
+
+            assert!(
+                laravel_queue::queue::delivery::refused(&error),
+                "a queued notification would be retried: {error:?}"
+            );
+            assert_eq!(tokens(&apns.sent()), [token(2)]);
+            assert_eq!(dispatched::<PushFailed>(&events).len(), 1);
+        })
+        .await;
+}
+
+/// A push waiting for a retry is in the queue's storage, and in `failed_jobs` once the retry gives
+/// up, with no way for the application to keep it out: its text and the device token are
+/// encrypted there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_waiting_for_a_retry_is_encrypted_in_the_queue() {
+    let (pem, _) = common::key();
+    let cluster = common::cluster(
+        1,
+        &[&common::apns(&pem)[..], &[("QUEUE_CONNECTION", "database")]].concat(),
+    )
+    .await;
+    cluster
+        .on(0, async || {
+            let ada = user("Ada").await;
+            ada.register_push_device(token(1)).await.unwrap();
+            let _apns = testing::apns().too_many_requests(&token(1));
+
+            notification::to(&ada)
+                .send(TaskAssigned { title: "Buy milk" })
+                .await
+                .unwrap();
+
+            let payload: String = db::table("jobs").value("payload").await.unwrap().unwrap();
+            assert!(payload.contains("retry-push"), "{payload}");
+            assert!(
+                !payload.contains("Buy milk") && !payload.contains(&token(1)),
+                "{payload}"
             );
         })
         .await;

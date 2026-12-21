@@ -99,7 +99,9 @@ user.register_push_device(token).await?;
 
 The app sends its token at every launch, as Apple advises, and registering again is an upsert on
 the token: it moves the token to this user if someone else had it, and turns a disabled device back
-on. Say when the device isn't the default:
+on. So whoever has a device's token can take its pushes: register only for the signed-in user, rate
+limit the route, and keep tokens out of logs and of what other users see. Say when the device
+isn't the default, from a list on the server, not a topic the request names:
 
 ```rust,no_run
 # use laravel_push_notifications::{HasPushDevices, PushDevice};
@@ -222,13 +224,18 @@ Each device's answer is handled on its own:
 | --- | --- |
 | 200 | `PushSent` |
 | 410 `Unregistered` or `ExpiredToken`, 400 `BadDeviceToken` | The device is disabled, unless the app registered it again since APNs found it dead, and `DeviceDisabled` |
-| 429 `TooManyRequests`, 5xx, no answer | `RetryPush` for that device alone: 5 tries, 10 seconds, a minute, 5 minutes and 30 minutes apart, none after `expires_at`, then `PushFailed` |
+| 429 `TooManyRequests`, 5xx, no answer | `RetryPush` for that device alone, as registered then, and not once it's someone else's or forgotten: 5 tries, 10 seconds, a minute, 5 minutes and 30 minutes apart, none after `expires_at`, then `PushFailed` |
 | 403 `ExpiredProviderToken` | A new provider token, and the push again, once |
 | Any other 4xx, such as `BadTopic` | `PushFailed`, and the send fails with `Error::Refused` |
 
 A queued notification that fails isn't tried again: what another try can help, `RetryPush` tries
 for that device alone, and trying the whole notification again would send the other devices a
 second copy.
+
+A queued notification's message, its text included, waits in the queue's storage until it's sent,
+as a queued mail does, and stays in `failed_jobs` if it fails. `RetryPush` keeps its push's text and
+token encrypted with `APP_KEY`. For text that mustn't wait in the queue, queue a job of your own
+that carries IDs and sends the notification with `.send(..)`.
 
 ## Listen for what became of a push
 

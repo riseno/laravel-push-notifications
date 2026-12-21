@@ -6,7 +6,8 @@ Push notifications for Laravel Rust, on `laravel-rust =0.4.0`: Apple's push serv
 FCM later.
 
 - `PushNotificationsServiceProvider`, `ApnsConfig` (`APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`,
-  `APNS_PRIVATE_KEY` or `APNS_PRIVATE_KEY_PATH`, `APNS_ENVIRONMENT`), `Environment` and `Error`.
+  `APNS_PRIVATE_KEY` or `APNS_PRIVATE_KEY_PATH`, `APNS_ENVIRONMENT`), `Environment` and `Error`
+  (`InvalidDeviceToken`, the client's input at registration, is a 422).
   Pushes go over HTTP/2 through the framework's HTTP client, so `client::fake()` answers them, with
   one ES256 provider token shared by every server through the cache. A key that can't sign stops
   the application at startup.
@@ -17,8 +18,8 @@ FCM later.
   the app, and a string is a push with that body. `payload()` is the JSON APNs gets, for tests.
 - A message is checked when the notification builds it: the 4,096-byte payload, the priority (1,
   5 or 10, and 5 or 1 for a background push), a background push with something to show, an alert
-  push with nothing to show, the relevance score, the 64-byte collapse ID and the data key `aps`.
-  Each error says what to change.
+  push with nothing to show, the relevance score, the 64-byte collapse ID, a control character in
+  the collapse ID or topic, and the data key `aps`. Each error says what to change.
 - The device registry, `push_devices` (the `devices` feature, on by default): `impl HasPushDevices
   for User {}` gives a model `register_push_device(token)` (with `.sandbox()`, `.environment(..)`
   and `.topic(..)`), `forget_push_device(token)` and `push_devices()`, for a model keyed by an
@@ -30,9 +31,10 @@ FCM later.
   out, or `Devices::tokens(..)`. Each device gets its push with its own environment and topic, 16
   at a time over one connection, and each answer is handled on its own: a dead token disables its
   device once, however many servers hear it; a 429, a 5xx or no answer hands that device alone to
-  `RetryPush` (5 tries, 10 s, 1 min, 5 min and 30 min apart, none after `expires_at`); any other
-  refusal fails the send with `Error::Refused`. A queued notification that fails isn't tried
-  again, so no device gets a push twice.
+  `RetryPush` (5 tries, 10 s, 1 min, 5 min and 30 min apart, none after `expires_at`, to the
+  device as registered then and never once it's another owner's, its text and token encrypted in
+  the queue); any other refusal fails the send with `Error::Refused`. A queued notification that
+  fails isn't tried again, so no device gets a push twice.
 - Events: `PushSent`, `PushFailed` and `DeviceDisabled`, with the token and its `Owner`, queueable.
   A listener that fails is reported and doesn't fail the push.
 - `apns:test {token} [--sandbox] [--topic ..] [--body ..]` sends one push and prints APNs's answer.

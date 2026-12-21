@@ -181,6 +181,7 @@ async fn a_token_that_isnt_hex_says_how_ios_gives_it() {
                         token: bad.to_owned()
                     })
                 );
+                assert_eq!(error.status(), 422, "the client's input, not a failure");
             }
             assert_eq!(PushDevice::query().count().await.unwrap(), 0);
         })
