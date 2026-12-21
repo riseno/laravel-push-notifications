@@ -5,7 +5,7 @@ use laravel::foundation::ServiceProvider;
 #[cfg(feature = "apns")]
 use crate::ApnsConfig;
 #[cfg(feature = "apns")]
-use crate::transports::apns::ApnsTransport;
+use crate::transports::apns::{ApnsTransport, Fakes};
 
 #[cfg(feature = "devices")]
 laravel::db::migrations!(fn migrations = "database/migrations");
@@ -46,6 +46,8 @@ impl PushNotificationsServiceProvider {
 impl ServiceProvider for PushNotificationsServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
+        #[cfg(feature = "apns")]
+        config.set(Fakes::default());
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -54,10 +56,10 @@ impl ServiceProvider for PushNotificationsServiceProvider {
         #[cfg(feature = "apns")]
         app.singleton(async |app: Container| {
             let config = app.config();
-            Ok(ApnsTransport::new(
-                config.section::<ApnsConfig>(),
-                &config.app.base_path,
-            )?)
+            let mut transport =
+                ApnsTransport::new(config.section::<ApnsConfig>(), &config.app.base_path)?;
+            transport.fakes = config.section::<Fakes>().clone();
+            Ok(transport)
         });
         app.discover(env!("CARGO_CRATE_NAME"));
     }

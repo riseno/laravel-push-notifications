@@ -26,11 +26,9 @@ pub enum Error {
 
     /// The APNs auth key can't sign: it isn't a P-256 key in PKCS#8 PEM, or both key variables are
     /// set. The application doesn't start with it.
-    #[error(
-        "The APNs auth key {reason}: set APNS_PRIVATE_KEY to the whole AuthKey_<key id>.p8 file, `-----BEGIN PRIVATE KEY-----` included, or APNS_PRIVATE_KEY_PATH to the file, not both"
-    )]
+    #[error("The APNs auth key {reason}")]
     InvalidKey {
-        /// What's wrong, such as `isn't PEM`.
+        /// What's wrong and what to do, such as `isn't PEM: set APNS_PRIVATE_KEY to ..`.
         reason: String,
     },
 
@@ -89,6 +87,18 @@ pub enum Error {
     },
 }
 
+#[cfg(feature = "apns")]
+impl Error {
+    /// The key can't sign because it `problem`s, such as `isn't PEM`: where to give the right one.
+    pub(crate) fn invalid_key(problem: &str) -> Self {
+        Self::InvalidKey {
+            reason: format!(
+                "{problem}: set APNS_PRIVATE_KEY to the whole AuthKey_<key id>.p8 file, `-----BEGIN PRIVATE KEY-----` included, or APNS_PRIVATE_KEY_PATH to the file"
+            ),
+        }
+    }
+}
+
 /// `token` for a message: quoted with line breaks escaped, so it can't forge a log line, and cut
 /// at the length of a real token, 64 characters.
 fn quoted(token: &str) -> String {
@@ -117,6 +127,10 @@ fn advice(reason: &str) -> &'static str {
     match reason {
         "BadTopic" | "TopicDisallowed" | "MissingTopic" | "DeviceTokenNotForTopic" => {
             "check APNS_BUNDLE_ID, the device's topic and the message's topic against the app's bundle ID"
+        }
+        // The transport signs a new token after the first one, so this is the second.
+        "ExpiredProviderToken" => {
+            "a newly signed provider token was refused too, so check the server's clock: APNs takes a token issued within the last hour"
         }
         "InvalidProviderToken" => {
             "check APNS_KEY_ID and APNS_TEAM_ID, and that the key is an APNs auth key of that team"
@@ -152,6 +166,16 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             "APNs refused the push with HTTP 400, BadTopic: check APNS_BUNDLE_ID, the device's topic and the message's topic against the app's bundle ID"
+        );
+
+        let expired = Error::Refused {
+            status: 403,
+            reason: "ExpiredProviderToken".into(),
+            apns_id: None,
+        };
+        assert!(
+            expired.to_string().contains("check the server's clock"),
+            "{expired}"
         );
     }
 

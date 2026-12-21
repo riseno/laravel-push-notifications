@@ -379,6 +379,35 @@ impl ApnsMessage {
         payload.into()
     }
 
+    /// The headers APNs gets for this message, by Apple's names, as text: `apns-push-type`, and
+    /// `apns-priority`, `apns-expiration`, `apns-collapse-id` and `apns-topic` when the message
+    /// has them. Read them in tests, as [`payload`](Self::payload) for the payload. A push without
+    /// a topic of its own goes to the device's or `APNS_BUNDLE_ID`.
+    ///
+    /// ```
+    /// use laravel_push_notifications::ApnsMessage;
+    ///
+    /// let message = ApnsMessage::new().body("Milk added").collapse_id("list-42");
+    /// assert_eq!(message.headers()["apns-collapse-id"], "list-42");
+    /// assert_eq!(message.headers()["apns-push-type"], "alert");
+    ///
+    /// let sync = ApnsMessage::background().data("sync", true);
+    /// assert_eq!(sync.headers()["apns-priority"], "5");
+    /// assert!(sync.headers().get("apns-expiration").is_none());
+    /// ```
+    #[must_use]
+    pub fn headers(&self) -> Value {
+        let push = self.to_push();
+        let mut headers: Map<String, Value> = push
+            .headers()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        if let Some(topic) = push.topic {
+            headers.insert("apns-topic".into(), topic.into());
+        }
+        headers.into()
+    }
+
     /// Check the message against APNs's rules, as the channel does when a notification builds it.
     pub(crate) fn check(&self) -> Result<(), Error> {
         let invalid = |reason: &str| {

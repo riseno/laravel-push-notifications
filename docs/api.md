@@ -20,11 +20,11 @@ Every public item, message option, setting, event and error. The README is the g
 | `Devices::tokens(tokens)` | Route: these tokens, to `APNS_ENVIRONMENT` with `APNS_BUNDLE_ID` |
 | `ApnsMessage` | The push (below) |
 | `InterruptionLevel` | `Passive`, `Active`, `TimeSensitive`, `Critical` |
-| `HasPushDevices` | For a model keyed by an integer, a UUID or a ULID, with an empty `impl`: `register_push_device(token)`, `forget_push_device(token)`, `push_devices()` |
-| `PendingRegistration` | What `register_push_device` returns: `.sandbox()`, `.environment(Environment)`, `.topic(bundle_id)`; await it for the `PushDevice` |
+| `HasPushDevices` | For a model keyed by an integer, a UUID or a ULID, with an empty `impl`: `register_push_device(token)`, `forget_push_device(token)` (a `String` or a `&str`), `push_devices()` |
+| `PendingRegistration` | What `register_push_device` returns: `.sandbox()`, `.environment(..)` (an `Environment`, or an `Option` whose `None` keeps `APNS_ENVIRONMENT`), `.topic(bundle_id)`; await it for the `PushDevice` |
 | `PushDevice` | A row of `push_devices` (below), a model: `PushDevice::query()`, `.disabled()`, `.sandbox()` |
-| `Owner { owner_type, owner_id }` | Whose devices: the model's table, and its key as text |
-| `Environment` | `Production` (default) or `Sandbox`; `as_str()`, `FromStr` (`development` reads as sandbox) |
+| `Owner { owner_type, owner_id }` | Whose devices: the model's morph name (`user`), and its key as text |
+| `Environment` | `Production` (default) or `Sandbox`; `as_str()`; `FromStr` and `Deserialize`, so a request's field too, where `development` (the `aps-environment` entitlement's name) reads as sandbox |
 | `ApnsConfig` | Section: `key_id`, `team_id`, `bundle_id`, `private_key`, `private_key_path`, `environment`; `ApnsConfig::from_env(&env)`; `Debug` redacts the key |
 | `PushSent`, `PushFailed`, `DeviceDisabled` | The events (below) |
 | `RetryPush` | The job that retries one device's push (below); `.token()` |
@@ -47,8 +47,10 @@ PEM, a key file that can't be read, or both key variables set, stops it at start
 
 ## ApnsMessage
 
-Each method returns `Self`. `payload()` returns the JSON APNs gets, `aps` and the data keys, as
-`serde_json::Value`.
+Each method returns `Self`. For tests, `payload()` returns the JSON APNs gets, `aps` and the data
+keys, and `headers()` its headers by Apple's names, as text (`apns-push-type`, and
+`apns-priority`, `apns-expiration`, `apns-collapse-id` and `apns-topic` when the message has them),
+both as `serde_json::Value`.
 
 | Method | Sends | Notes |
 | --- | --- | --- |
@@ -90,7 +92,7 @@ The channel checks the message when the notification builds it, before anything 
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | big integer, primary | |
-| `owner_type` | string | The owning model's table |
+| `owner_type` | string | The owning model's morph name, such as `user`: the struct's name in snake case, or `#[model(morph = "..")]`, as laravel-sanctum's `tokenable_type` |
 | `owner_id` | string | The owning model's key, as text, so integer, UUID and ULID keys all fit |
 | `token` | string(200), unique | The device token, in lowercase hex |
 | `environment` | string(10) | `production` or `sandbox` |
@@ -110,7 +112,7 @@ sent for a 400 `BadDeviceToken`), and `disabled_at` is still null, so it happens
 | --- | --- |
 | 200 | `PushSent` |
 | 410 `Unregistered` or `ExpiredToken`, 400 `BadDeviceToken` | The device is disabled and `DeviceDisabled` dispatched, by the one server that disabled it; for `Devices::tokens`, `DeviceDisabled` each time |
-| 429, 5xx, a connection failure | `RetryPush` for that device, dispatched 10 seconds later |
+| 429, 5xx, a connection failure | `RetryPush` for that device, dispatched 10 to 15 seconds later |
 | 403 `ExpiredProviderToken` | A new provider token, and the push again, once |
 | Any other status | `PushFailed`, and the send fails with `Error::Refused` |
 
@@ -122,17 +124,20 @@ and don't fail the send.
 ## RetryPush
 
 `laravel-push-notifications.retry-push`: 5 tries, 10 seconds, a minute, 5 minutes and 30 minutes
-apart. Each try sends the push to the device as its owner has it registered then, with its
-environment and topic, and handles the answer as the channel does; a device that isn't the owner's
-any more (forgotten, or registered by someone else) or is disabled gets nothing, and the job ends.
-A 429, a 5xx or no answer is the try's error, so the queue tries again; a refusal, or an `Error`,
-fails it for good; a push past its `expires_at` fails without a request. When it fails for good,
-`PushFailed`. On the `sync` connection, as in tests, it runs once, at once. The queue stores the
-push's payload and the token encrypted with `APP_KEY`, so every server needs the same key.
+apart, each wait up to half as long again at random, so the retries of a broadcast that APNs
+couldn't take don't all come back at once. Each try sends the push to the device as its owner has
+it registered then, with its environment and topic, and handles the answer as the channel does; a
+device that isn't the owner's any more (forgotten, or registered by someone else) or is disabled
+gets nothing, and the job ends. After a 429, a 5xx or no answer the job releases itself for the
+next try, and the last try fails with it; a refusal, or an `Error`, fails it for good; a push past
+its `expires_at` fails without a request. When it fails for good, `PushFailed`. On the `sync`
+connection, as in tests, it runs once, at once. The queue stores the push's payload and the token
+encrypted with `APP_KEY`, so every server needs the same key.
 
 ## Events
 
 `laravel::event::Event`s, `Serialize`, `Deserialize` and `Queueable`, so listeners may be queued.
+They're plain structs with public fields, so a test builds one for `app.listener(listener, event)`.
 `owner` is `None` for `Devices::tokens`.
 
 | Event | Fields | When |
@@ -145,13 +150,16 @@ push's payload and the token encrypted with `APP_KEY`, so every server needs the
 
 | Command | Does |
 | --- | --- |
-| `apns:test {token} [--sandbox] [--topic ..] [--body ..]` | Sends one push now, to `APNS_ENVIRONMENT` or the sandbox, and prints APNs's answer: `Sent (apns-id ..)` and exit 0, or what to fix and exit 1. No events, no registry |
+| `apns:test {token} [--sandbox] [--topic ..] [--body ..]` | Sends one push now, to `APNS_ENVIRONMENT` or the sandbox, and prints APNs's answer on stderr (`assert_error_output_contains` in a test): `Sent (apns-id ..)` and exit 0, or what to fix and exit 1. No events, no registry |
 
 ## Testing
 
 `testing::apns()` starts an `ApnsFake` over the framework's `client::fake()`: every request to APNs
 gets a 200 with an `apns-id` unless told otherwise, and the fake is active until it's dropped. A
-token's own answer comes before one for every push.
+token's own answer comes before one for every push. It needs no settings: while it's alive, a push
+without the key or its IDs goes unsigned, and one without `APNS_BUNDLE_ID` or a topic of its own
+has no `apns-topic`. With the settings, pushes are signed as on a server. Tokens are a `String` or
+a `&str`.
 
 | Method | Answers |
 | --- | --- |
@@ -161,19 +169,25 @@ token's own answer comes before one for every push.
 | `.unavailable()` | 503 `ServiceUnavailable`, every push |
 | `.refuse(reason, status)` | `status` with `reason`, every push |
 | `.sent()` | The pushes APNs got, as `SentPush`es |
-| `.assert_sent_to(token, \|push\| ..)` | Panics unless a push to `token` matches |
+| `.assert_sent_to(token)` | Panics unless a push went to `token` |
+| `.assert_sent_to_where(token, \|push\| ..)` | Panics unless a push to `token` matches |
+| `.assert_not_sent_to(token)` | Panics if a push went to `token` |
+| `.assert_sent_count(n)` | Panics unless APNs got `n` pushes |
+| `.assert_nothing_sent()` | Panics if APNs got a push |
 
 `SentPush` has `token`, `environment`, `topic`, `push_type`, `priority`, `expiration`,
 `collapse_id` and `payload` (JSON).
 
 The framework's `notification::fake()` records the built message: `sent.message::<Apns>()` is the
-`ApnsMessage`, and its `payload()` is what APNs would get.
+`ApnsMessage`, and its `payload()` and `headers()` are what APNs would get.
 
 ## Errors
 
 `laravel_push_notifications::Error`, `#[non_exhaustive]`, inside the `laravel::Error` a send
 returns: `error.downcast_ref::<Error>()`. From a handler, `InvalidDeviceToken` is a 422 (its
-message quotes at most 64 characters of the token), `Refused` a 502, and the others 500.
+message quotes at most 64 characters of the token), and at registration it's also the framework's
+`InvalidInput` on `token`, so a JSON client gets `errors.token` and a form goes back with it;
+`Refused` is a 502, and the others 500.
 
 | Variant | When |
 | --- | --- |

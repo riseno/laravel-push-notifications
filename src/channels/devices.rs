@@ -95,17 +95,19 @@ impl Devices {
     }
 }
 
-/// Whose devices: the owning model's table and its key as text, as `push_devices` keeps them, and
-/// as the events name them.
+/// Whose devices: the owning model's morph name and its key as text, as `push_devices` keeps them,
+/// and as the events name them. The morph name is the one the framework's polymorphic relations
+/// and laravel-sanctum's tokens store: the struct's name in snake case, or what
+/// `#[model(morph = "..")]` says.
 ///
 /// ```
 /// use laravel_push_notifications::Owner;
 ///
-/// let owner = Owner { owner_type: "users".into(), owner_id: "42".into() };
+/// let owner = Owner { owner_type: "user".into(), owner_id: "42".into() };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Owner {
-    /// The model's table, such as `users`.
+    /// The model's morph name, such as `user`.
     pub owner_type: String,
     /// The model's key, as text.
     pub owner_id: String,

@@ -23,7 +23,6 @@ use crate::Owner;
     laravel::event::Event,
     laravel::queue::Queueable,
 )]
-#[non_exhaustive]
 pub struct PushSent {
     /// The device token.
     pub token: String,

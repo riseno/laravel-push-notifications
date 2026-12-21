@@ -56,7 +56,7 @@ async fn the_provider_migrates_push_devices() {
         .on(0, async || {
             let device = |owner_id: i64| {
                 values! {
-                    owner_type: "users",
+                    owner_type: "user",
                     owner_id: owner_id.to_string(),
                     token: "6d2c1bb3a3e0f2f8d1c8a3b1f0e4c9b2a7d6e5f4c3b2a1908f7e6d5c4b3a2918",
                     environment: "production",

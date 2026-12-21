@@ -84,13 +84,13 @@ mod tests {
                 .await
                 .assert_successful()
                 .assert_error_output_contains("Sent (apns-id ");
-                apns.assert_sent_to(&token(1), |push| {
+                apns.assert_sent_to_where(token(1), |push| {
                     push.environment == Environment::Sandbox
                         && push.topic.as_deref() == Some("com.example.family.widget")
                         && push.payload["aps"]["alert"]["body"] == "Hi"
                 });
 
-                let _apns = testing::apns().bad_device_token(&token(1));
+                let _apns = testing::apns().bad_device_token(token(1));
                 app.command(&format!("apns:test {}", token(1)))
                     .await
                     .assert_exit_code(1)

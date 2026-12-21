@@ -26,7 +26,6 @@ use crate::{Error, Owner};
     laravel::event::Event,
     laravel::queue::Queueable,
 )]
-#[non_exhaustive]
 pub struct PushFailed {
     /// The device token.
     pub token: String,

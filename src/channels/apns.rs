@@ -1,10 +1,10 @@
 use laravel::notification;
 use laravel::stream::{self, StreamExt as _};
-use laravel::time::{Timestamp, ToSpan as _};
+use laravel::time::Timestamp;
 use laravel_queue::queue::delivery::Refused;
 
 use crate::events::announce;
-use crate::jobs::retry_push::{RetryPush, Unanswered};
+use crate::jobs::retry_push::{RetryPush, Unanswered, backoff};
 use crate::transports::apns::{ApnsTransport, Device, Outcome, Push};
 use crate::{ApnsMessage, DeviceDisabled, Devices, Error, Owner, PushFailed, PushSent};
 
@@ -83,8 +83,7 @@ async fn send_to(
                 push: push.clone(),
                 owner,
             };
-            // The first of the job's own waits, which the queue counts from its second try.
-            if let Err(error) = retry.dispatch().delay(10.seconds()).await {
+            if let Err(error) = retry.dispatch().delay(backoff(0)).await {
                 laravel::report(error);
             }
             None

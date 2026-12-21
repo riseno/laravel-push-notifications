@@ -1,5 +1,8 @@
 //! Sending one push to one device over HTTP/2, and reading APNs's answer.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use laravel::http::client::{self, Client, reqwest};
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +18,14 @@ pub(crate) struct ApnsTransport {
     /// The provider token, or the variable to set before a push can go.
     token: Result<ProviderToken, &'static str>,
     bundle_id: Option<String>,
+    pub(crate) fakes: Fakes,
 }
+
+/// How many `testing::apns()` fakes answer for an application now. While one does, a push needs
+/// no settings: Apple never sees it. The provider puts it in the application's configuration,
+/// where the fake, which can't wait for the container, finds it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fakes(pub(crate) Arc<AtomicUsize>);
 
 /// One device a push goes to. `RetryPush` stores it, with the token encrypted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +55,23 @@ pub(crate) struct Push {
     /// The JSON payload, `aps` and the custom keys.
     #[serde(with = "sealed")]
     pub(crate) payload: String,
+}
+
+impl Push {
+    /// The push's own headers, by Apple's names: all but `apns-topic`, which the device may give.
+    pub(crate) fn headers(&self) -> impl Iterator<Item = (&'static str, String)> {
+        [
+            ("apns-push-type", Some(self.push_type.clone())),
+            (
+                "apns-priority",
+                self.priority.map(|priority| priority.to_string()),
+            ),
+            ("apns-expiration", self.expiration.map(|at| at.to_string())),
+            ("apns-collapse-id", self.collapse_id.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+    }
 }
 
 /// A field encrypted with `APP_KEY` where it's stored: the queue keeps a retry's push until it's
@@ -123,6 +150,7 @@ impl ApnsTransport {
             client,
             token,
             bundle_id: config.bundle_id.clone(),
+            fakes: Fakes::default(),
         })
     }
 
@@ -131,14 +159,17 @@ impl ApnsTransport {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotConfigured`] when a setting is missing, [`Error::InvalidDeviceToken`] for
-    /// a token that isn't hex, and the HTTP client's error for a request it can't build.
-    /// Everything APNs answers, and no answer at all, is an [`Outcome`].
+    /// Returns [`Error::NotConfigured`] when a setting is missing, unless a `testing::apns()` fake
+    /// answers, [`Error::InvalidDeviceToken`] for a token that isn't hex, and the HTTP client's
+    /// error for a request it can't build. Everything APNs answers, and no answer at all, is an
+    /// [`Outcome`].
     pub(crate) async fn send(&self, device: &Device, push: &Push) -> laravel::Result<Outcome> {
-        let signer = self
-            .token
-            .as_ref()
-            .map_err(|&variable| Error::NotConfigured { variable })?;
+        let faked = self.fakes.0.load(Ordering::Acquire) > 0;
+        let signer = match &self.token {
+            Ok(signer) => Some(signer),
+            Err(_) if faked => None,
+            Err(variable) => return Err(Error::NotConfigured { variable }.into()),
+        };
         if !is_device_token(&device.token) {
             return Err(Error::InvalidDeviceToken {
                 token: device.token.clone(),
@@ -149,14 +180,20 @@ impl ApnsTransport {
             .topic
             .as_ref()
             .or(device.topic.as_ref())
-            .or(self.bundle_id.as_ref())
-            .ok_or(Error::NotConfigured {
+            .or(self.bundle_id.as_ref());
+        if topic.is_none() && !faked {
+            return Err(Error::NotConfigured {
                 variable: "APNS_BUNDLE_ID",
-            })?;
+            }
+            .into());
+        }
 
         let mut renewed = false;
         loop {
-            let token = signer.get().await?;
+            let token = match signer {
+                Some(signer) => signer.get().await?,
+                None => "unsigned, for the fake APNs".to_owned(),
+            };
             let mut pending = self
                 .client
                 .post(format!(
@@ -166,17 +203,12 @@ impl ApnsTransport {
                 ))
                 // The path holds the device token, which logs and traces leave out.
                 .redact_url()
-                .header("authorization", format!("bearer {token}"))
-                .header("apns-topic", topic)
-                .header("apns-push-type", &push.push_type);
-            if let Some(priority) = push.priority {
-                pending = pending.header("apns-priority", priority.to_string());
+                .header("authorization", format!("bearer {token}"));
+            if let Some(topic) = topic {
+                pending = pending.header("apns-topic", topic);
             }
-            if let Some(expiration) = push.expiration {
-                pending = pending.header("apns-expiration", expiration.to_string());
-            }
-            if let Some(collapse_id) = &push.collapse_id {
-                pending = pending.header("apns-collapse-id", collapse_id);
+            for (name, value) in push.headers() {
+                pending = pending.header(name, value);
             }
             let response = match pending.body(push.payload.clone(), "application/json").await {
                 Ok(response) => response,
@@ -193,7 +225,9 @@ impl ApnsTransport {
             if !renewed
                 && matches!(&outcome, Outcome::Refused(Error::Refused { reason, .. }) if reason == "ExpiredProviderToken")
             {
-                signer.forget(&token).await;
+                if let Some(signer) = signer {
+                    signer.forget(&token).await;
+                }
                 renewed = true;
                 continue;
             }

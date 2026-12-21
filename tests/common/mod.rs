@@ -21,11 +21,15 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPai
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use laravel::db;
+use laravel::http::Created;
 use laravel::model::model;
 use laravel::notification::Receives;
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
-use laravel_push_notifications::{Apns, Devices, HasPushDevices, PushNotificationsServiceProvider};
+use laravel::validation::Valid;
+use laravel_push_notifications::{
+    Apns, Devices, Environment, HasPushDevices, PushDevice, PushNotificationsServiceProvider,
+};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -57,6 +61,28 @@ pub struct Member {
 }
 
 impl HasPushDevices for Member {}
+
+/// What an app's device route takes: the token, and the APNs if the app says.
+#[laravel::input]
+#[validate(anyone)]
+pub struct RegisterDevice {
+    #[validate(required)]
+    pub token: String,
+    pub environment: Option<Environment>,
+}
+
+/// `POST /api/devices` as an app writes it, for the first user, standing in for the signed-in one.
+async fn register_device(
+    Valid(form): Valid<RegisterDevice>,
+) -> laravel::Result<Created<PushDevice>> {
+    let user = User::query().first_or_fail().await?;
+    let device = user
+        .register_push_device(form.token)
+        .environment(form.environment)
+        .await?;
+
+    Ok(Created(device))
+}
 
 /// A device token as iOS gives it, `n` making each one different.
 pub fn token(n: u8) -> String {
@@ -200,6 +226,11 @@ pub async fn cluster(n: usize, env: &[(&str, &str)]) -> Cluster {
                 .with_migrations(migrations())
                 .with_providers(|providers| {
                     providers.add(PushNotificationsServiceProvider::new());
+                })
+                .with_routing(|routing, _| {
+                    routing.api(|route| {
+                        route.post("/devices", register_device);
+                    });
                 })
                 .create()
         })

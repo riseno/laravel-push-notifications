@@ -53,9 +53,7 @@ impl ProviderToken {
     /// A signer for the key in `pem`, the `.p8` file's text.
     pub(crate) fn new(key_id: String, team_id: String, pem: &str) -> Result<Self, Error> {
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8(pem)?)
-            .map_err(|_| Error::InvalidKey {
-                reason: "isn't an elliptic curve P-256 key".into(),
-            })?;
+            .map_err(|_| Error::invalid_key("isn't an elliptic curve P-256 key"))?;
         let fingerprint = digest(&SHA256, key.public_key().as_ref());
         let cache_key = format!(
             "laravel-push-notifications:apns-token:{team_id}:{key_id}:{}",
@@ -198,14 +196,12 @@ fn pkcs8(pem: &str) -> Result<Vec<u8>, Error> {
         .split_once("-----BEGIN PRIVATE KEY-----")
         .and_then(|(_, rest)| rest.split_once("-----END PRIVATE KEY-----"))
         .map(|(body, _)| body)
-        .ok_or_else(|| Error::InvalidKey {
-            reason: "isn't PEM".into(),
-        })?;
+        .ok_or_else(|| Error::invalid_key("isn't PEM"))?;
     let encoded: String = body.chars().filter(|c| !c.is_whitespace()).collect();
 
-    STANDARD.decode(encoded).map_err(|_| Error::InvalidKey {
-        reason: "isn't base64 between its PEM lines".into(),
-    })
+    STANDARD
+        .decode(encoded)
+        .map_err(|_| Error::invalid_key("isn't base64 between its PEM lines"))
 }
 
 #[cfg(test)]
@@ -425,6 +421,7 @@ mod tests {
         ] {
             let error = ProviderToken::new("K".into(), "T".into(), pem).unwrap_err();
             assert!(error.to_string().contains(says), "{error}");
+            assert!(!error.to_string().contains("not both"), "{error}");
         }
     }
 

@@ -26,7 +26,6 @@ use crate::Owner;
     laravel::event::Event,
     laravel::queue::Queueable,
 )]
-#[non_exhaustive]
 pub struct DeviceDisabled {
     /// The device token.
     pub token: String,

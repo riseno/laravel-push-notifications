@@ -3,6 +3,7 @@ use std::pin::Pin;
 
 use laravel::db::{self, values};
 use laravel::model::Model;
+use laravel::validation::InvalidInput;
 
 use crate::channels::devices::Owner;
 use crate::models::push_device::PushDevice;
@@ -52,8 +53,9 @@ pub trait HasPushDevices: Model {
     ///
     /// # Errors
     ///
-    /// Awaiting it returns [`Error::InvalidDeviceToken`] for a token that isn't hex, and the
-    /// database's error when it can't write.
+    /// Awaiting it returns [`Error::InvalidDeviceToken`] for a token that isn't hex, which responds
+    /// as a validation error on `token` (a `422` with `errors.token`), and the database's error
+    /// when it can't write.
     fn register_push_device(&self, token: impl Into<String>) -> PendingRegistration {
         PendingRegistration {
             owner: Owner::of(self),
@@ -69,7 +71,7 @@ pub trait HasPushDevices: Model {
     /// ```no_run
     /// use laravel_push_notifications::HasPushDevices;
     ///
-    /// # async fn example(user: impl HasPushDevices, token: &str) -> laravel::Result<()> {
+    /// # async fn example(user: impl HasPushDevices, token: String) -> laravel::Result<()> {
     /// user.forget_push_device(token).await?;
     /// # Ok(()) }
     /// ```
@@ -77,10 +79,13 @@ pub trait HasPushDevices: Model {
     /// # Errors
     ///
     /// Returns the database's error when it can't delete.
-    fn forget_push_device(&self, token: &str) -> impl Future<Output = laravel::Result<()>> + Send {
+    fn forget_push_device(
+        &self,
+        token: impl AsRef<str>,
+    ) -> impl Future<Output = laravel::Result<()>> + Send {
         let devices = Owner::of(self)
             .devices()
-            .filter(PushDevice::token.eq(token.to_ascii_lowercase()));
+            .filter(PushDevice::token.eq(token.as_ref().to_ascii_lowercase()));
         async move { devices.delete().await.map(drop) }
     }
 
@@ -100,10 +105,11 @@ pub trait HasPushDevices: Model {
 }
 
 impl Owner {
-    /// The owner that is `model`.
+    /// The owner that is `model`, by its morph name, as the framework's polymorphic relations and
+    /// laravel-sanctum's tokens name it.
     pub(crate) fn of<M: HasPushDevices>(model: &M) -> Self {
         Self {
-            owner_type: M::META.table.to_owned(),
+            owner_type: M::META.morph.to_owned(),
             owner_id: M::META.key.get(model).to_string(),
         }
     }
@@ -150,16 +156,19 @@ impl PendingRegistration {
         self.environment(Environment::Sandbox)
     }
 
-    /// The APNs the device's token belongs to, as the app reports it.
+    /// The APNs the device's token belongs to, as the app reports it, or `None` for
+    /// `APNS_ENVIRONMENT`, so a request's optional field goes in as it is.
     ///
     /// ```no_run
     /// # use laravel_push_notifications::{Environment, HasPushDevices};
-    /// # async fn example(user: impl HasPushDevices, token: &str) -> laravel::Result<()> {
+    /// # async fn example(user: impl HasPushDevices, token: &str, environment: Option<Environment>) -> laravel::Result<()> {
     /// user.register_push_device(token).environment(Environment::Production).await?;
+    /// // What the app sent, if it said.
+    /// user.register_push_device(token).environment(environment).await?;
     /// # Ok(()) }
     /// ```
-    pub fn environment(mut self, environment: Environment) -> Self {
-        self.environment = Some(environment);
+    pub fn environment(mut self, environment: impl Into<Option<Environment>>) -> Self {
+        self.environment = environment.into();
         self
     }
 
@@ -181,7 +190,7 @@ impl PendingRegistration {
     async fn register(self) -> laravel::Result<PushDevice> {
         let token = self.token.to_ascii_lowercase();
         if !is_device_token(&token) {
-            return Err(Error::InvalidDeviceToken { token: self.token }.into());
+            return Err(invalid_token(self.token));
         }
         let environment = self
             .environment
@@ -219,6 +228,15 @@ impl PendingRegistration {
             .first_or_fail()
             .await
     }
+}
+
+/// The client's token as a validation error on `token`, as the framework's own are: a JSON client
+/// gets `errors.token`, and a form goes back with it. It's still an [`Error`] to downcast to.
+fn invalid_token(token: String) -> laravel::Error {
+    let error = Error::InvalidDeviceToken { token };
+    anyhow::Error::new(InvalidInput::new().with("token", error.to_string()))
+        .context(error)
+        .into()
 }
 
 impl IntoFuture for PendingRegistration {

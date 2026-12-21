@@ -29,6 +29,12 @@ The crate as built differs from this sketch in these ways; the rest stands.
 - From the security review: `InvalidDeviceToken` is a 422; `RetryPush` sends to the device as
   registered when it runs, and stores its push encrypted; any error after a notification's devices
   were tried fails it for good; the provider token's cache key has the key's fingerprint.
+- From the dogfood: `owner_type` is the model's morph name (`user`), not its table;
+  `.environment(..)` takes an `Option`; `forget_push_device` and the fake's methods take a `String`
+  or a `&str`; `testing::apns()` needs no settings and its assertions are named as the framework's
+  fakes'; `ApnsMessage::headers()` beside `payload()`; the events are plain structs;
+  `InvalidDeviceToken` at registration is an `InvalidInput` on `token`; `RetryPush`'s waits have
+  jitter.
 
 0.1 sends to Apple's push service (APNs). FCM comes later, as a second channel next to `Apns`, with
 the same device registry.

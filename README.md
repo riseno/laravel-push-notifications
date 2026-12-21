@@ -90,12 +90,39 @@ can't sign stops the application at startup, with what to fix.
 ## Register devices
 
 ```rust,no_run
-use laravel_push_notifications::HasPushDevices;
+use laravel::auth::Authenticated;
+use laravel::http::Created;
+use laravel::validation::Valid;
+use laravel_push_notifications::{Environment, HasPushDevices, PushDevice};
+# use laravel::auth::{Authenticatable, RememberToken};
+# use laravel::hash::PasswordHash;
+# #[laravel::model::model]
+# #[derive(Authenticatable)]
+# pub struct User { pub id: u64, pub email: String, #[serde(skip)] pub password: PasswordHash, #[serde(skip)] pub remember_token: Option<RememberToken> }
+# impl HasPushDevices for User {}
 
-# async fn example(user: impl HasPushDevices, token: &str) -> laravel::Result<()> {
-user.register_push_device(token).await?;
-# Ok(()) }
+#[laravel::input]
+#[validate(authenticated)]
+pub struct RegisterDevice {
+    #[validate(required)]
+    token: String,
+    environment: Option<Environment>,   // `production`, `sandbox`, or the entitlement's `development`
+}
+
+// POST /api/devices, from the app at every launch.
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(form): Valid<RegisterDevice>,
+) -> laravel::Result<Created<PushDevice>> {
+    let device = user.register_push_device(form.token).environment(form.environment).await?;
+
+    Ok(Created(device))
+}
 ```
+
+`.environment(None)` keeps `APNS_ENVIRONMENT`, so an optional field goes in as it is. A token that
+isn't hex is a validation error on `token`, as the framework's are: a 422 with `errors.token`, which
+says how iOS gives the token.
 
 The app sends its token at every launch, as Apple advises, and registering again is an upsert on
 the token: it moves the token to this user if someone else had it, and turns a disabled device back
@@ -113,7 +140,9 @@ let devices: Vec<PushDevice> = user.push_devices().get().await?;
 # Ok(()) }
 ```
 
-`HasPushDevices` takes a model keyed by an integer, a UUID or a ULID, with an empty `impl`.
+`HasPushDevices` takes a model keyed by an integer, a UUID or a ULID, with an empty `impl`. A
+device's `owner_type` is the model's morph name (`user`), as laravel-sanctum's tokens and the
+framework's polymorphic relations store it, and `#[model(morph = "..")]` changes it.
 
 ## Send a push
 
@@ -224,7 +253,7 @@ Each device's answer is handled on its own:
 | --- | --- |
 | 200 | `PushSent` |
 | 410 `Unregistered` or `ExpiredToken`, 400 `BadDeviceToken` | The device is disabled, unless the app registered it again since APNs found it dead, and `DeviceDisabled` |
-| 429 `TooManyRequests`, 5xx, no answer | `RetryPush` for that device alone, as registered then, and not once it's someone else's or forgotten: 5 tries, 10 seconds, a minute, 5 minutes and 30 minutes apart, none after `expires_at`, then `PushFailed` |
+| 429 `TooManyRequests`, 5xx, no answer | `RetryPush` for that device alone, as registered then, and not once it's someone else's or forgotten: 5 tries, 10 seconds, a minute, 5 minutes and 30 minutes apart, each wait up to half as long again at random, none after `expires_at`, then `PushFailed` |
 | 403 `ExpiredProviderToken` | A new provider token, and the push again, once |
 | Any other 4xx, such as `BadTopic` | `PushFailed`, and the send fails with `Error::Refused` |
 
@@ -232,10 +261,11 @@ A queued notification that fails isn't tried again: what another try can help, `
 for that device alone, and trying the whole notification again would send the other devices a
 second copy.
 
-A queued notification's message, its text included, waits in the queue's storage until it's sent,
-as a queued mail does, and stays in `failed_jobs` if it fails. `RetryPush` keeps its push's text and
-token encrypted with `APP_KEY`. For text that mustn't wait in the queue, queue a job of your own
-that carries IDs and sends the notification with `.send(..)`.
+Nothing a push says is readable where it waits. The framework encrypts a queued notification's
+route and message with `APP_KEY` in the queue's storage (`jobs`, Redis or SQS) and in
+`failed_jobs`, as it does a queued mail, and `RetryPush` encrypts its push's text and the token; the
+owner's morph name and key are in clear. So every server and worker needs the same `APP_KEY`, and
+keys in `APP_PREVIOUS_KEYS` still decrypt.
 
 ## Listen for what became of a push
 
@@ -251,7 +281,26 @@ pub async fn log_dead_token(event: Event<DeviceDisabled>) {
 
 `PushSent`, `PushFailed` and `DeviceDisabled` name the token and its owner, and are queueable, so
 `#[listener(queued)]` works. A listener that fails is reported and doesn't fail the push: it went
-out.
+out. They're plain structs, so a test calls a listener with one:
+
+```rust,no_run
+# use laravel::event::{Event, listener};
+# use laravel::testing::prelude::*;
+use laravel_push_notifications::{DeviceDisabled, Owner};
+# #[listener] pub async fn log_dead_token(_event: Event<DeviceDisabled>) {}
+
+# async fn example(app: Application) -> laravel::Result<()> {
+app.listener(
+    log_dead_token,
+    DeviceDisabled {
+        token: "6d2c1bb3a3e0f2f8".into(),
+        reason: "Unregistered".into(),
+        owner: Some(Owner { owner_type: "user".into(), owner_id: "1".into() }),
+    },
+)
+.await?;
+# Ok(()) }
+```
 
 ## Check a device from a terminal
 
@@ -259,9 +308,9 @@ out.
 ./app apns:test 6d2c1bb3a3e0f2f8... --sandbox --body "Hello from the server"
 ```
 
-It sends one push now and prints APNs's answer, `Sent (apns-id 7D9A84EC-..)` or what to fix: a
-sandbox token sent to production, a removed app, a wrong topic. `--topic` sends to another bundle
-ID.
+It sends one push now and prints APNs's answer on stderr, `Sent (apns-id 7D9A84EC-..)` or what to
+fix: a sandbox token sent to production, a removed app, a wrong topic. `--topic` sends to another
+bundle ID.
 
 ## Run on many servers
 
@@ -273,8 +322,9 @@ jobs on the queue, so any worker runs them.
 
 ## Test your application
 
-The framework's notification fake records the message before anything is sent, so your tests need
-no key. Read it with `payload()`, the JSON APNs would get:
+Neither fake needs a key or any `APNS_*` setting. The framework's notification fake records the
+message before anything is sent: read it with `payload()`, the JSON APNs would get, and
+`headers()`, its headers by Apple's names:
 
 ```rust,no_run
 use laravel::notification;
@@ -291,14 +341,17 @@ use laravel_push_notifications::Apns;
 let notifications = notification::fake();
 // ... the code under test notifies the user ...
 notifications.assert_sent_to_where::<TaskAssigned>(&user, |sent| {
-    sent.message::<Apns>().is_some_and(|push| push.payload()["aps"]["alert"]["title"] == "Assigned to you")
+    sent.message::<Apns>().is_some_and(|push| {
+        push.payload()["aps"]["alert"]["title"] == "Assigned to you"
+            && push.headers()["apns-collapse-id"] == "list-42"
+    })
 });
 # }
 ```
 
 To test the sending itself, the registry or your listeners, `testing::apns()` answers APNs's
 requests (it's `client::fake()` with APNs's answers) and records them. Every push gets a 200,
-unless you say:
+unless you say. Its assertions are named as the framework's fakes' are:
 
 ```rust,no_run
 use laravel_push_notifications::{HasPushDevices, testing};
@@ -307,9 +360,41 @@ use laravel_push_notifications::{HasPushDevices, testing};
 
 # async fn example(user: User, old_token: &str, new_token: &str) -> laravel::Result<()> {
 let apns = testing::apns().unregistered(old_token);   // .bad_device_token, .too_many_requests, .unavailable, .refuse
-// ... the code under test notifies the user ...
-apns.assert_sent_to(new_token, |push| push.payload["aps"]["alert"]["body"] == "Buy milk");
+// ... the code under test notifies the user twice ...
+apns.assert_sent_to_where(new_token, |push| push.payload["aps"]["alert"]["body"] == "Buy milk");
+apns.assert_sent_count(3);                            // the second push skipped the dead device
+// .assert_sent_to(token), .assert_not_sent_to(token), .assert_nothing_sent(), .sent()
 assert!(user.push_devices().get().await?.iter().all(|device| device.token != old_token || device.disabled()));
+# Ok(()) }
+```
+
+With the `sync` queue, as tests have, `RetryPush` runs once, at once. To see a retry deliver the
+push, use the database queue and its worker, and move the clock past the retry's wait, 10 to 15
+seconds:
+
+```rust,no_run
+use laravel::notification;
+use laravel::testing::prelude::*;
+use laravel_push_notifications::{HasPushDevices, testing};
+# #[laravel::model::model] pub struct User { pub id: u64 }
+# impl HasPushDevices for User {}
+# impl notification::Receives<laravel_push_notifications::Apns> for User { fn route(&self) -> Option<laravel_push_notifications::Devices> { Some(laravel_push_notifications::Devices::of(self)) } }
+# pub struct TaskAssigned;
+# #[notification]
+# impl TaskAssigned { #[via(laravel_push_notifications::Apns)] fn apns(&self, _: &User) -> String { "Buy milk".into() } }
+
+// An app made with `.with_env("QUEUE_CONNECTION", "database")`.
+# async fn example(app: Application, user: User, busy: &str) -> laravel::Result<()> {
+notification::to(&user).queue(TaskAssigned).await?;
+{
+    let _apns = testing::apns().too_many_requests(busy);
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+}
+
+app.travel(16.seconds());
+let apns = testing::apns();
+app.command("queue:work --stop-when-empty").await.assert_successful();
+apns.assert_sent_to(busy).assert_sent_count(1);   // the busy device alone
 # Ok(()) }
 ```
 
@@ -322,6 +407,7 @@ assert!(user.push_devices().get().await?.iter().all(|device| device.token != old
 | `routeNotificationForApn()` returns the tokens | `Receives<Apns>` returns `Devices::of(self)` or `Devices::tokens(..)` |
 | `APN_KEY_ID`, `APN_TEAM_ID`, `APN_BUNDLE_ID`, `APN_PRIVATE_KEY` | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`, `APNS_PRIVATE_KEY` or `APNS_PRIVATE_KEY_PATH` |
 | `APN_PRODUCTION=false` | `APNS_ENVIRONMENT=sandbox`, or `.sandbox()` per device |
+| `owner_type` `App\Models\User` | The morph name, `user`; `#[model(morph = "App\\Models\\User")]` to share `push_devices` with a PHP app |
 
 ## What isn't supported yet
 

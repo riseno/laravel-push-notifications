@@ -4,11 +4,13 @@
 mod common;
 
 use common::{User, token, user};
+use std::time::Duration;
+
 use laravel::db;
 use laravel::event::{self, EventFake};
+use laravel::http::client;
 use laravel::notification;
 use laravel::queue;
-use laravel::time::ToSpan;
 use laravel_push_notifications::testing::{self, SentPush};
 use laravel_push_notifications::{
     Apns, ApnsMessage, DeviceDisabled, Devices, Environment, Error, HasPushDevices, Owner,
@@ -51,7 +53,7 @@ impl notification::Receives<Apns> for Household {
 
 fn ada_owner(ada: &User) -> Option<Owner> {
     Some(Owner {
-        owner_type: "users".into(),
+        owner_type: "user".into(),
         owner_id: ada.id.to_string(),
     })
 }
@@ -93,15 +95,15 @@ async fn a_notification_reaches_each_device_as_it_registered() {
 
             let sent = apns.sent();
             assert_eq!(tokens(&sent), [token(1), token(2), token(3)]);
-            apns.assert_sent_to(&token(1), |push| {
+            apns.assert_sent_to_where(token(1), |push| {
                 push.environment == Environment::Production
                     && push.topic.as_deref() == Some("com.example.family")
                     && push.push_type.as_deref() == Some("alert")
                     && push.payload["aps"]["alert"]["body"] == "Buy milk"
                     && push.payload["aps"]["thread-id"] == "list-42"
             });
-            apns.assert_sent_to(&token(2), |push| push.environment == Environment::Sandbox);
-            apns.assert_sent_to(&token(3), |push| {
+            apns.assert_sent_to_where(token(2), |push| push.environment == Environment::Sandbox);
+            apns.assert_sent_to_where(token(3), |push| {
                 push.topic.as_deref() == Some("com.example.family.widget")
             });
             let pushed: Vec<PushSent> = dispatched(&events);
@@ -127,8 +129,8 @@ async fn a_dead_token_disables_its_device_and_says_so_once() {
             }
             let events = event::fake();
             let apns = testing::apns()
-                .unregistered(&token(1))
-                .bad_device_token(&token(2));
+                .unregistered(token(1))
+                .bad_device_token(token(2));
 
             notification::to(&ada)
                 .send(TaskAssigned { title: "Buy milk" })
@@ -158,6 +160,7 @@ async fn a_dead_token_disables_its_device_and_says_so_once() {
                 [token(1), token(2), token(3), token(3)],
                 "the second push skips the disabled devices"
             );
+            apns.assert_sent_count(4);
             let devices = ada.push_devices().get().await.unwrap();
             assert_eq!(
                 devices
@@ -180,7 +183,7 @@ async fn a_busy_apns_hands_that_device_alone_to_retry_push() {
             ada.register_push_device(token(1)).await.unwrap();
             ada.register_push_device(token(2)).await.unwrap();
             let queue = queue::fake().only::<RetryPush>();
-            let apns = testing::apns().too_many_requests(&token(1));
+            let apns = testing::apns().too_many_requests(token(1));
 
             notification::to(&ada)
                 .send(TaskAssigned { title: "Buy milk" })
@@ -188,8 +191,11 @@ async fn a_busy_apns_hands_that_device_alone_to_retry_push() {
                 .expect("a push handed to the queue isn't the send's failure");
 
             queue.assert_pushed_times::<RetryPush>(1);
+            // 10 seconds, and up to half again at random.
             queue.assert_pushed_where::<RetryPush>(|retry| {
-                retry.token() == token(1) && retry.delay() == 10.seconds()
+                retry.token() == token(1)
+                    && (Duration::from_secs(10)..=Duration::from_secs(15))
+                        .contains(&Duration::from(retry.delay()))
             });
             assert_eq!(tokens(&apns.sent()), [token(1), token(2)]);
         })
@@ -261,7 +267,7 @@ async fn a_push_that_cant_be_built_for_one_device_isnt_sent_again_to_the_others(
                 laravel_queue::queue::delivery::refused(&error),
                 "a queued notification would be retried: {error:?}"
             );
-            assert_eq!(tokens(&apns.sent()), [token(2)]);
+            apns.assert_not_sent_to(token(1)).assert_sent_to(token(2));
             assert_eq!(dispatched::<PushFailed>(&events).len(), 1);
         })
         .await;
@@ -282,7 +288,7 @@ async fn a_push_waiting_for_a_retry_is_encrypted_in_the_queue() {
         .on(0, async || {
             let ada = user("Ada").await;
             ada.register_push_device(token(1)).await.unwrap();
-            let _apns = testing::apns().too_many_requests(&token(1));
+            let _apns = testing::apns().too_many_requests(token(1));
 
             notification::to(&ada)
                 .send(TaskAssigned { title: "Buy milk" })
@@ -311,7 +317,7 @@ async fn a_queued_notification_goes_out_on_the_sync_queue() {
             ada.register_push_device(token(1)).await.unwrap();
             ada.register_push_device(token(2)).await.unwrap();
             let events = event::fake();
-            let apns = testing::apns().too_many_requests(&token(1));
+            let apns = testing::apns().too_many_requests(token(1));
 
             notification::to(&ada)
                 .queue(TaskAssigned { title: "Buy milk" })
@@ -368,7 +374,7 @@ async fn an_apps_own_tokens_get_the_push_and_their_deaths_are_reported() {
     cluster
         .on(0, async || {
             let events = event::fake();
-            let apns = testing::apns().unregistered(&token(1));
+            let apns = testing::apns().unregistered(token(1));
             let household = Household {
                 tokens: vec![token(1), "not-a-token".into(), token(2)],
             };
@@ -386,7 +392,7 @@ async fn an_apps_own_tokens_get_the_push_and_their_deaths_are_reported() {
             );
             assert!(laravel_queue::queue::delivery::refused(&error));
             assert_eq!(tokens(&apns.sent()), [token(1), token(2)]);
-            apns.assert_sent_to(&token(2), |push| push.environment == Environment::Sandbox);
+            apns.assert_sent_to_where(token(2), |push| push.environment == Environment::Sandbox);
             let disabled: Vec<DeviceDisabled> = dispatched(&events);
             assert_eq!(disabled.len(), 1);
             assert_eq!(
@@ -398,14 +404,28 @@ async fn an_apps_own_tokens_get_the_push_and_their_deaths_are_reported() {
         .await;
 }
 
+/// The fake APNs needs no settings, as Apple never sees its pushes; a push that would reach Apple
+/// says what to set, before anything is sent.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_push_without_a_key_says_what_to_set() {
+async fn the_fake_apns_needs_no_key_and_a_real_push_says_what_to_set() {
     let cluster = common::cluster(1, &[]).await;
     cluster
         .on(0, async || {
             let ada = user("Ada").await;
             ada.register_push_device(token(1)).await.unwrap();
-            let apns = testing::apns();
+            {
+                let apns = testing::apns();
+
+                notification::to(&ada)
+                    .send(TaskAssigned { title: "Buy milk" })
+                    .await
+                    .unwrap();
+
+                apns.assert_sent_to_where(token(1), |push| {
+                    push.topic.is_none() && push.payload["aps"]["alert"]["body"] == "Buy milk"
+                });
+            }
+            let http = client::fake();
 
             let error = notification::to(&ada)
                 .send(TaskAssigned { title: "Buy milk" })
@@ -418,7 +438,7 @@ async fn a_push_without_a_key_says_what_to_set() {
                     variable: "APNS_KEY_ID"
                 })
             );
-            assert!(apns.sent().is_empty());
+            http.assert_nothing_sent();
         })
         .await;
 }

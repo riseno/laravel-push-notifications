@@ -58,7 +58,8 @@ impl ApnsConfig {
     pub(crate) fn key(&self, base_path: &Path) -> Result<Option<String>, Error> {
         match (&self.private_key, &self.private_key_path) {
             (Some(_), Some(_)) => Err(Error::InvalidKey {
-                reason: "is set twice, in APNS_PRIVATE_KEY and APNS_PRIVATE_KEY_PATH".into(),
+                reason: "is set twice: set APNS_PRIVATE_KEY or APNS_PRIVATE_KEY_PATH, not both"
+                    .into(),
             }),
             (Some(pem), None) => Ok(Some(pem.clone())),
             (None, Some(path)) => {
@@ -95,12 +96,13 @@ impl fmt::Debug for ApnsConfig {
 /// for builds run from Xcode.
 ///
 /// Read from `production` or `sandbox`, and from `development`, the `aps-environment`
-/// entitlement's name for the sandbox.
+/// entitlement's name for the sandbox, whether parsed or as a request's field.
 ///
 /// ```
 /// use laravel_push_notifications::Environment;
 ///
 /// assert_eq!("development".parse(), Ok(Environment::Sandbox));
+/// assert_eq!(serde_json::from_str::<Environment>(r#""development""#).unwrap(), Environment::Sandbox);
 /// assert_eq!(Environment::default(), Environment::Production);
 /// ```
 #[derive(
@@ -112,6 +114,7 @@ pub enum Environment {
     #[default]
     Production,
     /// `api.sandbox.push.apple.com`.
+    #[serde(alias = "development")]
     Sandbox,
 }
 
@@ -166,7 +169,7 @@ mod tests {
         ]));
         assert!(matches!(
             both.key(Path::new(".")),
-            Err(Error::InvalidKey { .. })
+            Err(Error::InvalidKey { reason }) if reason.ends_with("not both")
         ));
 
         let missing = ApnsConfig::from_env(&Env::from_iter([(
@@ -177,6 +180,28 @@ mod tests {
             missing.key(Path::new("/srv/app")),
             Err(Error::KeyFile { path, .. }) if path == "/srv/app/no/such/AuthKey.p8"
         ));
+    }
+
+    /// An app sends its `aps-environment` entitlement as it is: `development` for a build run
+    /// from Xcode.
+    #[test]
+    fn the_entitlements_names_read_as_both_environments() {
+        for (name, environment) in [
+            ("production", Environment::Production),
+            ("sandbox", Environment::Sandbox),
+            ("development", Environment::Sandbox),
+        ] {
+            assert_eq!(name.parse(), Ok(environment), "{name}");
+            assert_eq!(
+                serde_json::from_value::<Environment>(name.into()).unwrap(),
+                environment,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(Environment::Sandbox).unwrap(),
+            "sandbox"
+        );
     }
 
     #[test]

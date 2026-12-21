@@ -1,9 +1,11 @@
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::http::client::{self, FakeResponse, HttpFake, Request};
 use serde_json::{Value, json};
 
 use crate::Environment;
+use crate::transports::apns::Fakes;
 
 /// The path of a push to a device, on either APNs.
 const PUSH_PATH: &str = "push.apple.com/3/device/";
@@ -12,7 +14,10 @@ const PUSH_PATH: &str = "push.apple.com/3/device/";
 /// with APNs's answers. Every push gets a `200` with an `apns-id`, except those the fake is told
 /// to answer otherwise.
 ///
-/// Keep the returned fake alive while the test sends: dropping it restores real requests.
+/// It needs no settings: while it's alive, a push without `APNS_KEY_ID`, `APNS_TEAM_ID` or the key
+/// goes unsigned, and one without `APNS_BUNDLE_ID` or a topic of its own has no `apns-topic`, as
+/// Apple never sees them. With the settings, pushes are signed as on a server. Keep the returned
+/// fake alive while the test sends: dropping it restores real requests.
 ///
 /// ```no_run
 /// use laravel::notification;
@@ -31,13 +36,14 @@ const PUSH_PATH: &str = "push.apple.com/3/device/";
 ///
 /// notification::to(&user).send(TaskAssigned).await?;
 ///
-/// apns.assert_sent_to(new_token, |push| push.payload["aps"]["alert"]["body"] == "Buy milk");
+/// apns.assert_sent_to_where(new_token, |push| push.payload["aps"]["alert"]["body"] == "Buy milk");
 /// # Ok(()) }
 /// ```
 ///
 /// # Panics
 ///
-/// Panics outside a request, a command, or an application scope, as `client::fake()` does.
+/// Panics outside a request, a command, or an application scope, as `client::fake()` does, and in
+/// an application without [`PushNotificationsServiceProvider`](crate::PushNotificationsServiceProvider).
 #[track_caller]
 pub fn apns() -> ApnsFake {
     let answers = Arc::new(Mutex::new(Vec::new()));
@@ -45,8 +51,17 @@ pub fn apns() -> ApnsFake {
         let answers = Arc::clone(&answers);
         move |request: &Request| answer(&answers, request)
     });
+    let fakes = laravel::config()
+        .get::<Fakes>()
+        .cloned()
+        .expect("testing::apns() needs PushNotificationsServiceProvider in the application");
+    fakes.0.fetch_add(1, Ordering::AcqRel);
 
-    ApnsFake { http, answers }
+    ApnsFake {
+        http,
+        answers,
+        fakes,
+    }
 }
 
 /// A fake APNs, which [`apns`] starts. Its answers apply to every push for as long as it's
@@ -55,6 +70,7 @@ pub fn apns() -> ApnsFake {
 pub struct ApnsFake {
     http: HttpFake,
     answers: Arc<Mutex<Vec<Answer>>>,
+    fakes: Fakes,
 }
 
 /// One way the fake answers, for one token or for every push.
@@ -73,8 +89,8 @@ impl ApnsFake {
     /// let apns = laravel_push_notifications::testing::apns().unregistered(old_token);
     /// # }
     /// ```
-    pub fn unregistered(self, token: &str) -> Self {
-        self.answer(Some(token), 410, "Unregistered")
+    pub fn unregistered(self, token: impl AsRef<str>) -> Self {
+        self.answer(Some(token.as_ref()), 410, "Unregistered")
     }
 
     /// Answer pushes to `token` with a 400 `BadDeviceToken`, as APNs does for a sandbox token sent
@@ -85,8 +101,8 @@ impl ApnsFake {
     /// let apns = laravel_push_notifications::testing::apns().bad_device_token(token);
     /// # }
     /// ```
-    pub fn bad_device_token(self, token: &str) -> Self {
-        self.answer(Some(token), 400, "BadDeviceToken")
+    pub fn bad_device_token(self, token: impl AsRef<str>) -> Self {
+        self.answer(Some(token.as_ref()), 400, "BadDeviceToken")
     }
 
     /// Answer pushes to `token` with a 429 `TooManyRequests`, APNs's limit on pushes to one
@@ -97,8 +113,8 @@ impl ApnsFake {
     /// let apns = laravel_push_notifications::testing::apns().too_many_requests(token);
     /// # }
     /// ```
-    pub fn too_many_requests(self, token: &str) -> Self {
-        self.answer(Some(token), 429, "TooManyRequests")
+    pub fn too_many_requests(self, token: impl AsRef<str>) -> Self {
+        self.answer(Some(token.as_ref()), 429, "TooManyRequests")
     }
 
     /// Answer every push with a 503 `ServiceUnavailable`: each goes to
@@ -138,11 +154,27 @@ impl ApnsFake {
             .collect()
     }
 
+    /// Assert that a push went to `token`.
+    ///
+    /// ```no_run
+    /// # fn example(apns: laravel_push_notifications::testing::ApnsFake, token: &str) {
+    /// apns.assert_sent_to(token);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when no push went to `token`, listing the pushes APNs got.
+    #[track_caller]
+    pub fn assert_sent_to(&self, token: impl AsRef<str>) -> &Self {
+        self.assert_sent_to_where(token, |_| true)
+    }
+
     /// Assert that a push to `token` matches `predicate`.
     ///
     /// ```no_run
     /// # fn example(apns: laravel_push_notifications::testing::ApnsFake, token: &str) {
-    /// apns.assert_sent_to(token, |push| push.payload["aps"]["alert"]["title"] == "Assigned to you");
+    /// apns.assert_sent_to_where(token, |push| push.payload["aps"]["alert"]["title"] == "Assigned to you");
     /// # }
     /// ```
     ///
@@ -150,13 +182,81 @@ impl ApnsFake {
     ///
     /// Panics when no push to `token` matches, listing the pushes APNs got.
     #[track_caller]
-    pub fn assert_sent_to(&self, token: &str, predicate: impl Fn(&SentPush) -> bool) -> &Self {
-        let sent = self.sent();
+    pub fn assert_sent_to_where(
+        &self,
+        token: impl AsRef<str>,
+        predicate: impl Fn(&SentPush) -> bool,
+    ) -> &Self {
+        let (token, sent) = (token.as_ref(), self.sent());
         assert!(
             sent.iter()
                 .any(|push| push.token.eq_ignore_ascii_case(token) && predicate(push)),
-            "no matching push was sent to `{token}`; APNs got: {sent:#?}"
+            "expected a matching push to `{token}`; APNs got: {sent:#?}"
         );
+        self
+    }
+
+    /// Assert that no push went to `token`, such as a device the registry disabled.
+    ///
+    /// ```no_run
+    /// # fn example(apns: laravel_push_notifications::testing::ApnsFake, old_token: &str) {
+    /// apns.assert_not_sent_to(old_token);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when a push went to `token`, listing the pushes APNs got.
+    #[track_caller]
+    pub fn assert_not_sent_to(&self, token: impl AsRef<str>) -> &Self {
+        let (token, sent) = (token.as_ref(), self.sent());
+        assert!(
+            !sent
+                .iter()
+                .any(|push| push.token.eq_ignore_ascii_case(token)),
+            "expected no push to `{token}`; APNs got: {sent:#?}"
+        );
+        self
+    }
+
+    /// Assert how many pushes APNs got, to every device.
+    ///
+    /// ```no_run
+    /// # fn example(apns: laravel_push_notifications::testing::ApnsFake) {
+    /// apns.assert_sent_count(2);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when APNs got another number, listing the pushes it got.
+    #[track_caller]
+    pub fn assert_sent_count(&self, expected: usize) -> &Self {
+        let sent = self.sent();
+        assert_eq!(
+            sent.len(),
+            expected,
+            "expected {expected} push(es), but APNs got {}: {sent:#?}",
+            sent.len()
+        );
+        self
+    }
+
+    /// Assert that APNs got no push.
+    ///
+    /// ```no_run
+    /// # fn example(apns: laravel_push_notifications::testing::ApnsFake) {
+    /// apns.assert_nothing_sent();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when APNs got a push, listing them.
+    #[track_caller]
+    pub fn assert_nothing_sent(&self) -> &Self {
+        let sent = self.sent();
+        assert!(sent.is_empty(), "expected no pushes; APNs got: {sent:#?}");
         self
     }
 
@@ -170,6 +270,12 @@ impl ApnsFake {
                 reason: reason.to_owned(),
             });
         self
+    }
+}
+
+impl Drop for ApnsFake {
+    fn drop(&mut self) {
+        self.fakes.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -214,7 +320,7 @@ pub struct SentPush {
     pub token: String,
     /// Which APNs it went to.
     pub environment: Environment,
-    /// `apns-topic`: the bundle ID.
+    /// `apns-topic`: the bundle ID, or `None` when none was set, which only this fake takes.
     pub topic: Option<String>,
     /// `apns-push-type`: `alert` or `background`.
     pub push_type: Option<String>,

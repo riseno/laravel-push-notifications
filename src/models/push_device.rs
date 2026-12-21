@@ -20,7 +20,7 @@ use crate::transports::apns::Device;
 #[non_exhaustive]
 pub struct PushDevice {
     pub id: i64,
-    /// The owning model's table, such as `users`.
+    /// The owning model's morph name, such as `user`.
     pub owner_type: String,
     /// The owning model's key, as text: `42`, or a UUID or ULID.
     pub owner_id: String,

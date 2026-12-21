@@ -5,7 +5,9 @@ mod common;
 
 use common::{Member, token, user};
 use laravel::model::create;
+use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
+use laravel::validation::InvalidInput;
 use laravel_push_notifications::{Environment, Error, HasPushDevices, PushDevice};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -23,7 +25,8 @@ async fn registering_again_updates_the_one_row() {
             assert_eq!(first.topic, None);
             assert_eq!(
                 (first.owner_type.as_str(), first.owner_id.as_str()),
-                ("users", "1")
+                ("user", "1"),
+                "the morph name, as laravel-sanctum's tokens have it"
             );
             assert!(!first.disabled() && !first.sandbox());
 
@@ -61,6 +64,17 @@ async fn a_device_goes_to_apns_environment_unless_it_says() {
                 .await
                 .unwrap();
             assert_eq!(device.environment, Environment::Production);
+
+            let device = ada
+                .register_push_device(token(1))
+                .environment(None)
+                .await
+                .unwrap();
+            assert_eq!(
+                device.environment,
+                Environment::Sandbox,
+                "a request that didn't say"
+            );
         })
         .await;
 }
@@ -129,7 +143,7 @@ async fn a_model_keyed_by_a_uuid_owns_devices() {
 
             let device = member.register_push_device(token(1)).await.unwrap();
 
-            assert_eq!(device.owner_type, "members");
+            assert_eq!(device.owner_type, "member");
             assert_eq!(device.owner_id, member.id.to_string());
             let devices = member.push_devices().get().await.unwrap();
             assert_eq!(devices.len(), 1);
@@ -148,10 +162,10 @@ async fn forgetting_a_device_removes_only_the_models_own() {
             ada.register_push_device(token(2)).await.unwrap();
             grace.register_push_device(token(3)).await.unwrap();
 
-            ada.forget_push_device(&token(1).to_uppercase())
+            ada.forget_push_device(token(1).to_uppercase())
                 .await
                 .unwrap();
-            ada.forget_push_device(&token(3)).await.unwrap();
+            ada.forget_push_device(token(3)).await.unwrap();
 
             let left: Vec<String> = PushDevice::query()
                 .get()
@@ -182,8 +196,48 @@ async fn a_token_that_isnt_hex_says_how_ios_gives_it() {
                     })
                 );
                 assert_eq!(error.status(), 422, "the client's input, not a failure");
+                let invalid = error
+                    .downcast_ref::<InvalidInput>()
+                    .expect("a validation error");
+                assert_eq!(invalid.errors()["token"], [error.to_string()]);
             }
             assert_eq!(PushDevice::query().count().await.unwrap(), 0);
         })
         .await;
+}
+
+/// The app's device route, as an app writes one with `#[laravel::input]`: iOS's entitlement name
+/// for the sandbox, a request that doesn't say, and a token that isn't one, as a field's error.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apps_device_route_takes_what_the_app_sends() {
+    let cluster = common::cluster(1, &[("APNS_ENVIRONMENT", "sandbox")]).await;
+    let app = &cluster.apps[0];
+    cluster.on(0, async || user("Ada").await).await;
+
+    for (sent, environment) in [
+        (
+            json!({ "token": token(1), "environment": "development" }),
+            "sandbox",
+        ),
+        (
+            json!({ "token": token(2), "environment": "production" }),
+            "production",
+        ),
+        (json!({ "token": token(3) }), "sandbox"),
+    ] {
+        app.post("/api/devices")
+            .json(sent)
+            .await
+            .assert_created()
+            .assert_json_path("environment", environment);
+    }
+
+    app.post("/api/devices")
+        .json(json!({ "token": "not-a-token" }))
+        .await
+        .assert_invalid(&["token"]);
+    app.post("/api/devices")
+        .json(json!({ "token": token(4), "environment": "staging" }))
+        .await
+        .assert_invalid(&["environment"]);
 }
