@@ -1,1 +1,3 @@
-//! `ApnsMessage`, the push a notification builds, and the payload and headers it becomes.
+//! The pushes a notification builds, and the payload and headers each becomes.
+
+pub(crate) mod apns;

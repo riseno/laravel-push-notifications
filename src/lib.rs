@@ -10,6 +10,7 @@ mod console;
 mod error;
 mod events;
 mod jobs;
+#[cfg(feature = "apns")]
 mod messages;
 mod models;
 mod service_provider;
@@ -33,4 +34,6 @@ mod common;
 #[cfg(feature = "apns")]
 pub use config::{ApnsConfig, Environment};
 pub use error::Error;
+#[cfg(feature = "apns")]
+pub use messages::apns::{ApnsMessage, InterruptionLevel};
 pub use service_provider::PushNotificationsServiceProvider;
