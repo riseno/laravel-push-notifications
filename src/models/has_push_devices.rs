@@ -3,8 +3,8 @@ use std::pin::Pin;
 
 use laravel::db::{self, values};
 use laravel::model::Model;
-use serde::{Deserialize, Serialize};
 
+use crate::channels::devices::Owner;
 use crate::models::push_device::PushDevice;
 use crate::transports::apns::is_device_token;
 use crate::{ApnsConfig, Environment, Error};
@@ -97,21 +97,6 @@ pub trait HasPushDevices: Model {
     fn push_devices(&self) -> db::Builder<PushDevice> {
         Owner::of(self).devices()
     }
-}
-
-/// Whose devices: the owning model's table and its key as text, as `push_devices` keeps them.
-///
-/// ```
-/// use laravel_push_notifications::Owner;
-///
-/// let owner = Owner { owner_type: "users".into(), owner_id: "42".into() };
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Owner {
-    /// The model's table, such as `users`.
-    pub owner_type: String,
-    /// The model's key, as text.
-    pub owner_id: String,
 }
 
 impl Owner {

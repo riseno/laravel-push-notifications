@@ -1487,9 +1487,11 @@ dependencies = [
 name = "laravel-push-notifications"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "aws-lc-rs",
  "base64",
  "laravel-rust",
+ "laravel-rust-queue",
  "reqwest",
  "serde",
  "serde_json",

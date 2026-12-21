@@ -1,1 +1,3 @@
-//! `RetryPush`, which sends a push to one device again after APNs was busy or out of reach.
+//! `RetryPush`: one device's push, tried again on the queue.
+
+pub(crate) mod retry_push;

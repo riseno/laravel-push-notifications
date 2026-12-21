@@ -4,6 +4,29 @@ Written before the code, as the owner asked. It shows what an application writes
 piece looks the way it does. Once the crate ships, `docs/api.md` is the reference, and where the two
 differ, `docs/api.md` is right.
 
+## What changed since
+
+The crate as built differs from this sketch in these ways; the rest stands.
+
+- `ApnsMessage` has no getters: `payload()` is the one way to read a message, as JSON, in tests
+  too (`push.payload()["aps"]["alert"]["title"]`). `.data(key, value)` takes
+  `impl Into<serde_json::Value>`, not any `Serialize`.
+- A background push refuses priority 10, as Apple does.
+- `owner_id` is a string column and `Owner { owner_type, owner_id: String }`: `HasPushDevices: Model`
+  takes models keyed by integers, UUIDs and ULIDs, with no `OwnerKey`. `Owner` exists without the
+  `devices` feature, as the events name it.
+- `register_push_device(..)` returns a public `PendingRegistration`, which resolves to the
+  `PushDevice`.
+- A queued notification that fails with this crate's `Error` isn't tried again, whichever variant:
+  a retry would send the devices that got the push a second copy. `PushFailed` covers a send that
+  failed too, so its `status` is an `Option<u16>`.
+- `RetryPush` is dispatched 10 seconds after the answer, then waits 10 seconds, a minute, 5 minutes
+  and 30 minutes between its own five tries.
+- `testing::apns()`'s `assert_sent_to` takes a `SentPush` (the token, the headers and `payload` as
+  JSON). `.unavailable()` and `.refuse(reason, status)` answer every push; the others answer their
+  token's.
+- `apns:test` without `--sandbox` sends to `APNS_ENVIRONMENT`.
+
 0.1 sends to Apple's push service (APNs). FCM comes later, as a second channel next to `Apns`, with
 the same device registry.
 
@@ -198,7 +221,7 @@ let devices: Vec<PushDevice> = user.push_devices().get().await?;
   APNs saw the token dead stays on, and when several servers get the same 410 at once, one update
   changes the row and only that server dispatches `DeviceDisabled`.
 - `HasPushDevices` is implemented with an empty `impl`, for a model whose key is `i64` or `u64`, as
-  laravel-rewards' `HasPoints`. UUID keys aren't in 0.1.
+  laravel-rewards' `HasPoints`. UUID keys aren't in 0.1. (As built: any key, above.)
 - `PushDevice` is a model: `PushDevice::query()`, `device.disabled()`, `device.sandbox()`.
 
 The registry is the `devices` feature, on by default. Without it the crate doesn't need the

@@ -233,7 +233,7 @@ mod tests {
             .create()
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn the_token_is_an_es256_jwt_apple_can_verify() {
         let (pem, public) = key();
         app()
@@ -263,7 +263,7 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_token_is_used_for_50_minutes_then_replaced() {
         let (pem, _) = key();
         let app = app();
@@ -282,7 +282,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_expired_token_is_forgotten_everywhere() {
         let (pem, _) = key();
         let app = app();
@@ -301,7 +301,7 @@ mod tests {
     /// Every server finds no token at once, and all of them end up sending the same one. Their
     /// clocks are a second apart, as real servers' are, so each would sign a token of its own:
     /// signing is deterministic, and two tokens signed in the same second are the same.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn servers_that_find_no_token_at_once_share_one() {
         let (pem, _) = key();
         let cluster = common::cluster(3, &[]).await;
@@ -335,7 +335,7 @@ mod tests {
     }
 
     /// A server that signed a token while another stored one sends the other's.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_loses_the_race_sends_the_winners_token() {
         let (pem, _) = key();
         let cluster = common::cluster(2, &[]).await;

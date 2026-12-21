@@ -8,7 +8,7 @@ use laravel::model::create;
 use laravel::time::ToSpan;
 use laravel_push_notifications::{Environment, Error, HasPushDevices, PushDevice};
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn registering_again_updates_the_one_row() {
     let cluster = common::cluster(1, &[]).await;
     cluster
@@ -45,7 +45,7 @@ async fn registering_again_updates_the_one_row() {
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_goes_to_apns_environment_unless_it_says() {
     let cluster = common::cluster(1, &[("APNS_ENVIRONMENT", "sandbox")]).await;
     cluster
@@ -66,7 +66,7 @@ async fn a_device_goes_to_apns_environment_unless_it_says() {
 }
 
 /// The user signed out on the phone and someone else signed in.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_token_moves_with_its_device() {
     let cluster = common::cluster(1, &[]).await;
     cluster
@@ -83,7 +83,7 @@ async fn a_token_moves_with_its_device() {
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn ten_servers_registering_one_token_at_once_leave_one_row() {
     let cluster = common::cluster(3, &[]).await;
     let users = cluster
@@ -120,7 +120,7 @@ async fn ten_servers_registering_one_token_at_once_leave_one_row() {
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_keyed_by_a_uuid_owns_devices() {
     let cluster = common::cluster(1, &[]).await;
     cluster
@@ -138,7 +138,7 @@ async fn a_model_keyed_by_a_uuid_owns_devices() {
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn forgetting_a_device_removes_only_the_models_own() {
     let cluster = common::cluster(1, &[]).await;
     cluster
@@ -165,7 +165,7 @@ async fn forgetting_a_device_removes_only_the_models_own() {
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_token_that_isnt_hex_says_how_ios_gives_it() {
     let cluster = common::cluster(1, &[]).await;
     cluster

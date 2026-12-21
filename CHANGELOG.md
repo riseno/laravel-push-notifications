@@ -25,3 +25,18 @@ FCM later.
   integer, a UUID or a ULID. A token is one row, whoever registered it last, on any number of
   servers at once; registering again turns on a device APNs disabled. Each device keeps its own
   APNs environment and topic. `PushDevice` is the row, with `disabled()` and `sandbox()`.
+- The `Apns` notification channel: a `#[via(Apns)]` method returns an `ApnsMessage` or a string,
+  and `Receives<Apns>` returns `Devices::of(self)`, the registry's devices read when the push goes
+  out, or `Devices::tokens(..)`. Each device gets its push with its own environment and topic, 16
+  at a time over one connection, and each answer is handled on its own: a dead token disables its
+  device once, however many servers hear it; a 429, a 5xx or no answer hands that device alone to
+  `RetryPush` (5 tries, 10 s, 1 min, 5 min and 30 min apart, none after `expires_at`); any other
+  refusal fails the send with `Error::Refused`. A queued notification that fails isn't tried
+  again, so no device gets a push twice.
+- Events: `PushSent`, `PushFailed` and `DeviceDisabled`, with the token and its `Owner`, queueable.
+  A listener that fails is reported and doesn't fail the push.
+- `apns:test {token} [--sandbox] [--topic ..] [--body ..]` sends one push and prints APNs's answer.
+- `testing::apns()`, a fake APNs over `client::fake()` that records each push as a `SentPush`:
+  `.unregistered(token)`, `.bad_device_token(token)`, `.too_many_requests(token)`,
+  `.unavailable()`, `.refuse(reason, status)`, `.sent()` and `.assert_sent_to(token, ..)`.
+- The README is the guide, with every example a doctest; `docs/api.md` is the reference.

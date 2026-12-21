@@ -27,11 +27,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       # The device registry (`devices`, on by default) needs a database driver to build, so those
-      # runs name one. With no default features the crate needs no database at all, and the
-      # library is checked without one; its tests would repeat the default ones.
+      # runs name one. Without it (no default features, or `apns` alone) the crate needs no
+      # database, and the library is checked without one; its tests would repeat the default ones.
       - run: cargo clippy --all-targets --features laravel/database-sqlite -- -D warnings
       - run: cargo clippy --all-targets --all-features --features laravel/database-sqlite -- -D warnings
       - run: cargo clippy --lib --no-default-features -- -D warnings
+      - run: cargo clippy --lib --no-default-features --features apns -- -D warnings
       - run: cargo test --features laravel/database-sqlite
       - run: cargo test --all-features --features laravel/database-sqlite
       - run: cargo doc --no-deps --all-features --features laravel/database-sqlite

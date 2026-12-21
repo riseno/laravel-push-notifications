@@ -1,9 +1,9 @@
 /// Why a push wasn't sent. A send returns it inside a `laravel::Error`, so find it with
 /// `error.downcast_ref::<laravel_push_notifications::Error>()`.
 ///
-/// Every variant but [`Refused`](Self::Refused) is found before anything is sent. Returned from a
-/// handler with `?`, `Refused` responds with a `502` and the others with a `500`. Each message ends
-/// with what to do.
+/// Every variant but [`Refused`](Self::Refused) is found before the push to a device goes out. A
+/// queued notification that fails with one isn't tried again. Returned from a handler with `?`,
+/// `Refused` responds with a `502` and the others with a `500`. Each message ends with what to do.
 ///
 /// ```
 /// use laravel_push_notifications::Error;

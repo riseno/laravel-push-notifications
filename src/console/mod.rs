@@ -1,1 +1,3 @@
-//! `apns:test`, which sends one push from a terminal.
+//! `apns:test`, for checking the key and a device from a terminal.
+
+mod apns_test;

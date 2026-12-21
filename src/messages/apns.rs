@@ -380,13 +380,6 @@ impl ApnsMessage {
     }
 
     /// Check the message against APNs's rules, as the channel does when a notification builds it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "its only caller is the `Apns` channel, which isn't built yet"
-        )
-    )]
     pub(crate) fn check(&self) -> Result<(), Error> {
         let invalid = |reason: &str| {
             Err(Error::InvalidMessage {
@@ -451,13 +444,6 @@ impl ApnsMessage {
     }
 
     /// The headers and the payload APNs gets for this message.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "its only caller is the `Apns` channel, which isn't built yet"
-        )
-    )]
     pub(crate) fn to_push(&self) -> Push {
         Push {
             push_type: if self.background {

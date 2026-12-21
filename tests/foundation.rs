@@ -16,7 +16,7 @@ fn app(env: &[(&str, &str)]) -> Application {
         .create()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_application_starts_without_apns_settings() {
     app(&[])
         .boot()
@@ -24,7 +24,7 @@ async fn the_application_starts_without_apns_settings() {
         .expect("no key, no problem until a push");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_cant_sign_stops_the_application() {
     for (env, says) in [
         (
@@ -49,7 +49,7 @@ async fn a_key_that_cant_sign_stops_the_application() {
 }
 
 /// A token is one row, whoever registered it last, on every database.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_provider_migrates_push_devices() {
     let cluster = common::cluster(1, &[]).await;
     cluster

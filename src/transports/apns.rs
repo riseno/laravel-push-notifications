@@ -284,7 +284,7 @@ mod tests {
             .json(json!({ "reason": reason }))
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_push_is_the_request_apple_documents() {
         let (pem, _) = key();
         app()
@@ -337,7 +337,7 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn sandbox_devices_go_to_the_sandbox_with_their_own_topic() {
         let (pem, _) = key();
         app()
@@ -377,7 +377,7 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn each_answer_becomes_what_the_channel_does_next() {
         let (pem, _) = key();
         let apns_id = Some("E1F1D6B4-0B4C-4C6F-8F43-1A2B3C4D5E6F".to_owned());
@@ -453,7 +453,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn no_answer_is_tried_again_later() {
         let (pem, _) = key();
         app()
@@ -472,7 +472,7 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_expired_provider_token_is_replaced_and_the_push_sent_again_once() {
         let (pem, _) = key();
         let app = app();
@@ -520,7 +520,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_missing_setting_is_named_before_anything_is_sent() {
         let (pem, _) = key();
         app()
@@ -581,7 +581,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_token_that_isnt_hex_never_reaches_the_url() {
         let (pem, _) = key();
         app()
@@ -605,7 +605,7 @@ mod tests {
 
     /// Reaches Apple's sandbox with a key Apple never issued, so APNs reads the token and refuses
     /// it: the request is HTTP/2, the JWT is well formed, and the answer is mapped.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     #[ignore = "reaches Apple's sandbox: cargo test -- --ignored"]
     async fn apple_reads_the_provider_token_over_http2() {
         let (pem, _) = key();

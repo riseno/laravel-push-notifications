@@ -5,6 +5,11 @@
 //! `TEST_DATABASE_URL` names, as CI's PostgreSQL and MySQL jobs do, created for the cluster and
 //! dropped afterwards. The unit tests use it too. No test reaches Apple: `client::fake()` answers
 //! for APNs, except the ignored test that checks a token against Apple's sandbox.
+//!
+//! Tests run on tokio's multi-thread runtime: dropping a cluster blocks its thread while the
+//! database is dropped, and the framework's background work, such as the database cache's first
+//! prune, has to go on elsewhere meanwhile. Otherwise PostgreSQL's `DROP DATABASE .. WITH (FORCE)`
+//! waits out `authentication_timeout`, a minute, for the connection that work had half opened.
 
 #![allow(dead_code, reason = "each test file uses some of these")]
 
@@ -17,9 +22,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use laravel::db;
 use laravel::model::model;
+use laravel::notification::Receives;
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
-use laravel_push_notifications::{HasPushDevices, PushNotificationsServiceProvider};
+use laravel_push_notifications::{Apns, Devices, HasPushDevices, PushNotificationsServiceProvider};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -31,6 +37,12 @@ pub struct User {
 }
 
 impl HasPushDevices for User {}
+
+impl Receives<Apns> for User {
+    fn route(&self) -> Option<Devices> {
+        Some(Devices::of(self))
+    }
+}
 
 /// A new user named `name`.
 pub async fn user(name: &str) -> User {
@@ -197,6 +209,16 @@ pub async fn cluster(n: usize, env: &[(&str, &str)]) -> Cluster {
         .await
         .assert_successful();
     Cluster { apps, database }
+}
+
+/// The settings of an application that pushes, with `pem` as its key.
+pub fn apns(pem: &str) -> [(&'static str, &str); 4] {
+    [
+        ("APNS_KEY_ID", "ABC123DEFG"),
+        ("APNS_TEAM_ID", "DEF123GHIJ"),
+        ("APNS_BUNDLE_ID", "com.example.family"),
+        ("APNS_PRIVATE_KEY", pem),
+    ]
 }
 
 /// A new APNs auth key as Apple issues it, PKCS#8 in PEM, and its public half.
