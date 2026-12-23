@@ -7,7 +7,7 @@ per device on the queue, events, and a fake APNs for tests. Safe on any number o
 ## At a glance
 
 ```rust,no_run
-// Cargo.toml:  laravel-push-notifications = "0.1"
+// Cargo.toml:  laravel-push-notifications = "0.2"
 // src/app.rs:  providers.add(laravel_push_notifications::PushNotificationsServiceProvider::new());
 // .env:        APNS_KEY_ID, APNS_TEAM_ID, APNS_BUNDLE_ID, APNS_PRIVATE_KEY_PATH=storage/apns/AuthKey_ABC123DEFG.p8
 use laravel::notification;
@@ -54,11 +54,11 @@ notification::to(&user).queue(TaskAssigned { title: "Buy milk".into() }).await?;
 
 ## Install
 
-Requirements: Rust 1.99 and `laravel-rust` 0.4.0 with a database driver, for the device registry.
+Requirements: Rust 1.99 and `laravel-rust` 0.5.0 with a database driver, for the device registry. For `laravel-rust` 0.4, use `laravel-push-notifications = "0.1"`.
 
 ```toml
 [dependencies]
-laravel-push-notifications = "0.1"
+laravel-push-notifications = "0.2"
 ```
 
 Register the provider in `src/app.rs`, and run `migrate` for the `push_devices` table:

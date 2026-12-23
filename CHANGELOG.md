@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+2026-12-23
+
+- Supports `laravel-rust` 0.5.0 (`=0.5.0`, and `laravel-rust-queue` `=0.5.0`). laravel-push-notifications 0.1.x stays on `laravel-rust` 0.4. No API changes; nothing else was forced.
+- The device registry's writes outside a transaction (the upsert on registering a token, disabling a device, and deleting a user's devices) give the same result when laravel-rust 0.5.0 runs them again after a dropped connection.
+
 ## 0.1.0
 
 2026-12-21
