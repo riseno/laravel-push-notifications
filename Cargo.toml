@@ -1,6 +1,6 @@
 [package]
 name = "laravel-push-notifications"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Push notifications for Laravel Rust: an APNs notification channel over HTTP/2 with a fluent message builder, a provider token shared by every server, a device registry that disables dead tokens once, per-device retries on the queue, events and an APNs fake for tests."
@@ -25,7 +25,7 @@ apns = []
 devices = ["apns", "laravel/database"]
 
 [dependencies]
-laravel = { package = "laravel-rust", version = "=0.5.0", default-features = false }
+laravel = { package = "laravel-rust", version = "=0.7.0", default-features = false }
 # APNs speaks HTTP/2 only. Laravel builds reqwest without `http2`; Cargo's feature unification turns
 # it on for the framework's own client, so `client::fake()`, tracing and logs work for every push
 # (the spike in the decisions log). `rustls-no-provider` is the TLS Laravel builds reqwest with.
@@ -33,17 +33,17 @@ reqwest = { version = "0.13", default-features = false, features = ["http2", "ru
 # Signs the ES256 provider token. Already in the tree as rustls's crypto provider, with these
 # features, so it adds nothing to build.
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
-# The rest are already in laravel-rust's tree. laravel-rust-queue for `delivery::Refused`, the mark
-# that stops a queued delivery from retrying, which `laravel` doesn't re-export (laravel-mailers
-# depends on it for the same), and anyhow to keep `Error` downcastable under that mark.
+# The rest are already in laravel-rust's tree. anyhow keeps `Error` downcastable under
+# `laravel::queue::Refused`, the mark that stops a queued delivery from retrying.
 anyhow = "1"
 base64 = "0.23"
-laravel-queue = { package = "laravel-rust-queue", version = "=0.5.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 
 [dev-dependencies]
-laravel = { package = "laravel-rust", version = "=0.5.0", default-features = false, features = ["database-sqlite"] }
+laravel = { package = "laravel-rust", version = "=0.7.0", default-features = false, features = ["database-sqlite"] }
+# For the tests' `delivery::refused`, which `laravel` doesn't re-export.
+laravel-queue = { package = "laravel-rust-queue", version = "=0.7.0", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

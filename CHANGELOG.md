@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+2026-12-27
+
+- Supports `laravel-rust` 0.7.0 (`=0.7.0`). laravel-push-notifications 0.2.x stays on `laravel-rust` 0.5. No API changes.
+- `laravel::queue::Refused` is public and built with `Refused::new(..)`, so the crate uses it, and no longer depends on `laravel-rust-queue` (its tests still do).
+- The device registry's writes outside a transaction are still safe to run again after a dropped connection, as described under 0.2.0.
+
 ## 0.2.0
 
 2026-12-23
